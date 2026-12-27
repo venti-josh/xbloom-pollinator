@@ -84,7 +84,7 @@ func offline(t *testing.T, test func(r *rig), options ...Option) {
 		must(t, err)
 		var until context.Context
 		until, r.end = context.WithCancel(context.Background())
-		r.s = newServer(r.svc, r.lib, r.o, append(options, Until(until))...)
+		r.s = newServer(r.svc, r.lib, r.o, append(options, Until(until), func(s *server) { s.now = r.clock.Now })...)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		ended := make(chan struct{})

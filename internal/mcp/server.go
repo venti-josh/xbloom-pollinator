@@ -41,8 +41,8 @@ const (
 	// says nothing, more than twice over.
 	answerLimit = 3 * time.Minute
 
-	// maxLooks is how many callers are remembered to have looked at the machine.
-	// One that is forgotten has to look again.
+	// maxLooks is how many sessions and names are remembered to have looked at the
+	// machine. One that is forgotten has to look again.
 	maxLooks = 128
 
 	// sessionless is the first version of the protocol without sessions: each
@@ -62,6 +62,7 @@ type server struct {
 	until  context.Context
 	client *http.Client // for the import; nil is the usual one
 
+	now  func() time.Time   // the core's clock
 	hold func(stage string) // for tests: called at the stages of a start_brew
 
 	mcp      *sdk.Server
@@ -72,7 +73,8 @@ type server struct {
 	starting   bool                    // a start_brew has not returned
 	stop       context.CancelCauseFunc // ends it, as long as nothing has been sent
 	cancelling int                     // calls to cancel_brew that have not returned
-	looked     map[string]bool         // by caller.key: has seen the status since the last brew of any agent
+	looked     map[string]bool         // by caller.keys: has seen the status since the last brew of any agent
+	asked      map[string]bool         // sessions that have asked for a brew
 	used       map[string]time.Time    // when each session was last used
 }
 
@@ -94,7 +96,7 @@ func Handler(svc *core.Service, lib *library.Library, owner *link.Owner, options
 }
 
 func newServer(svc *core.Service, lib *library.Library, owner *link.Owner, options ...Option) *server {
-	s := &server{svc: svc, lib: lib, owner: owner, until: context.Background(), hold: func(string) {}, looked: map[string]bool{}, used: map[string]time.Time{}}
+	s := &server{svc: svc, lib: lib, owner: owner, until: context.Background(), now: time.Now, hold: func(string) {}, looked: map[string]bool{}, asked: map[string]bool{}, used: map[string]time.Time{}}
 	for _, o := range options {
 		o(s)
 	}
@@ -195,6 +197,7 @@ func (s *server) newSession() string {
 	for ; len(open) >= maxSessions; open = open[1:] {
 		go open[0].Close() // waits for the calls that are running in it
 	}
+	maps.DeleteFunc(s.asked, func(id string, _ bool) bool { return !ids[id] })
 	id := rand.Text()
 	s.used[id] = now
 	return id
@@ -221,19 +224,36 @@ func author(req *sdk.CallToolRequest) string {
 
 // caller is the agent behind a call.
 type caller struct {
-	name string // the author of what it does
-	// key is what it is known by between calls: its session, or without one its
-	// name, which several windows of one program can share.
-	key string
+	name    string // the author of what it does
+	session string // "" if it has none
+}
+
+// keys are what a look is remembered under.
+func (c caller) keys() []string {
+	if c.session == "" {
+		return []string{"name " + c.name}
+	}
+	return []string{"session " + c.session, "name " + c.name}
 }
 
 func callerOf(req *sdk.CallToolRequest) caller {
-	c := caller{name: author(req)}
-	c.key = "name " + c.name
-	if id := req.Session.ID(); id != "" {
-		c.key = "session " + id
+	return caller{name: author(req), session: req.Session.ID()}
+}
+
+// hasLooked reports whether a caller may ask for a brew, and notes that it did. A
+// session that has asked before must have looked for itself. Any other may
+// use a look under its name, because some agents open a session for every call.
+//
+// So one hole is left: several windows of one program share a name, and a call
+// repeated from a new session, or without sessions, passes if another window has
+// looked since. It needs mu.
+func (s *server) hasLooked(who caller) bool {
+	if who.session == "" {
+		return s.looked["name "+who.name]
 	}
-	return c
+	before := s.asked[who.session]
+	s.asked[who.session] = true
+	return s.looked["session "+who.session] || !before && s.looked["name "+who.name]
 }
 
 // beginStart lets one start_brew through at a time, and only of a caller that has
@@ -246,12 +266,13 @@ func callerOf(req *sdk.CallToolRequest) caller {
 func (s *server) beginStart(ctx context.Context, who caller) (context.Context, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	looked := s.hasLooked(who)
 	switch {
 	case s.starting:
 		return nil, refusal{text: "A brew is being started. Wait for it, or cancel it."}
 	case s.cancelling > 0:
 		return nil, refusal{text: "A brew is being cancelled. Try again in a few seconds."}
-	case !s.looked[who.key]:
+	case !looked:
 		return nil, refusal{
 			text: "Nothing was sent: machine_status has to be called before the first brew, and again after every brew that an agent started.",
 			hint: "If you asked for a brew before, it may have begun without your hearing of it: machine_status tells.",
@@ -294,13 +315,15 @@ func (s *server) beginCancel() (end func()) {
 func (s *server) look(who caller) (starting bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.looked[who.key] && len(s.looked) >= maxLooks {
-		for key := range s.looked { // any one
-			delete(s.looked, key)
-			break
+	for _, key := range who.keys() {
+		if !s.looked[key] && len(s.looked) >= maxLooks {
+			for other := range s.looked { // any one
+				delete(s.looked, other)
+				break
+			}
 		}
+		s.looked[key] = true
 	}
-	s.looked[who.key] = true
 	return s.starting
 }
 

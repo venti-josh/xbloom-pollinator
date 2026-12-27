@@ -350,6 +350,25 @@ func TestStatusOfEachState(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) { (&rig{T: t}).wantIn(got.Message, c.says) })
 	}
+	// A lost brew is over after a while, but not a recipe that may be loaded.
+	off := link.Status{Link: link.MachineOff}
+	hand := core.Activity{Kind: core.KindDial, Outcome: core.Done, Ended: began}
+	for name, c := range map[string]struct {
+		x     look
+		warns bool
+	}{
+		"just before":              {look{activity: lost, link: off, now: lost.Ended.Add(lostFor - time.Second)}, true},
+		"just after":               {look{activity: lost, link: off, now: lost.Ended.Add(lostFor)}, false},
+		"after, noted by the link": {look{activity: lost, link: noted, now: lost.Ended.Add(24 * time.Hour)}, false},
+		"after, may be loaded":     {look{activity: lost, loaded: true, link: off, now: lost.Ended.Add(24 * time.Hour)}, true},
+		"the clock was set back":   {look{activity: lost, link: off, now: lost.Ended.Add(-24 * time.Hour)}, true},
+		"another brew, noted":      {look{activity: hand, link: noted, now: began.Add(time.Hour)}, true},
+		"another brew, not noted":  {look{activity: hand, link: off, now: began.Add(time.Hour)}, false},
+	} {
+		if got := c.x.view().Message; strings.HasPrefix(got, "The link to the machine was lost") != c.warns {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
 	// A brew that may be going on is what the message says first.
 	for name, x := range map[string]look{
 		"lost, off":                 {allowed: true, activity: lost, link: link.Status{Link: link.MachineOff}},
@@ -364,9 +383,9 @@ func TestStatusOfEachState(t *testing.T) {
 			t.Errorf("%s: %q", name, got)
 		}
 	}
-	off := in(protocol.Brewing, 0)
-	off.allowed = false
-	if got := off.view().Message; !strings.HasPrefix(got, "A brew can't start now. The machine is brewing. ") || !strings.Contains(got, "switched off") {
+	forbidden := in(protocol.Brewing, 0)
+	forbidden.allowed = false
+	if got := forbidden.view().Message; !strings.HasPrefix(got, "A brew can't start now. The machine is brewing. ") || !strings.Contains(got, "switched off") {
 		t.Errorf("brewing with agents off: %q", got)
 	}
 	if got := in(protocol.Done, 0).view().Message; !strings.Contains(got, "ask the person again") || !strings.Contains(got, "empty cup") {
@@ -567,15 +586,25 @@ func TestStatusAfterALostLink(t *testing.T) {
 				t.Errorf("%s: %q", st.Link, st.Message)
 			}
 		}
+		// The machine is used again, and switched off a day later.
+		r.m.PowerOn()
+		r.clock.Advance(time.Minute)
+		r.m.PowerOff()
+		r.clock.Advance(lostFor)
+		if st := a.status(); st.Link != "off" || !strings.HasPrefix(st.Message, "A brew can't start now.") || st.LastActivity.Outcome != "link lost" {
+			t.Errorf("%s: %q, %+v", st.Link, st.Message, st.LastActivity)
+		}
 	})
 }
 
 func TestLooksAreBounded(t *testing.T) {
 	s := &server{looked: map[string]bool{}}
+	last := caller{}
 	for i := range 3 * maxLooks {
-		s.look(caller{key: string(rune('a' + i))})
+		last = caller{name: string(rune('a' + i)), session: string(rune('a' + i))}
+		s.look(last)
 	}
-	if len(s.looked) != maxLooks || !s.looked[string(rune('a'+3*maxLooks-1))] {
+	if len(s.looked) != maxLooks || !s.looked[last.keys()[1]] {
 		t.Errorf("%d looks", len(s.looked))
 	}
 }

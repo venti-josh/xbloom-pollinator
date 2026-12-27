@@ -45,6 +45,7 @@ type activityJSON struct {
 
 // look is what a status is made of.
 type look struct {
+	now      time.Time
 	starting bool // a start_brew has not returned
 	activity core.Activity
 	loaded   bool
@@ -56,7 +57,7 @@ type look struct {
 
 func (s *server) machineStatus(_ context.Context, who caller, _ nothing) (statusOut, error) {
 	// Before anything is read: what ends after this has not been seen.
-	x := look{starting: s.look(who)}
+	x := look{starting: s.look(who), now: s.now()}
 	x.activity, _ = s.svc.Activity()
 	x.loaded = s.svc.MayBeLoaded() // after the activity, as the core says
 	x.link = s.owner.Status()
@@ -119,11 +120,25 @@ func (x look) view() statusOut {
 	return out
 }
 
-// outOfReach reports whether the link went in a brew, or with a recipe loaded,
-// and has not come back, so that the machine may be pouring unseen.
+// lostFor is how long a brew that lost its link is taken to be possibly running.
+// None takes nearly as long.
+const lostFor = 30 * time.Minute
+
+// outOfReach reports whether the link is down and the machine may be pouring
+// unseen: after a brew that lost the link, or with a recipe loaded, which the core
+// takes back itself. The link's note is for a brew begun at the machine. It
+// outlasts a brew of ours by far, so then the activity tells.
 func (x look) outOfReach() bool {
-	lost := x.activity.Kind == core.KindBrew && x.activity.Outcome == core.LinkLost
-	return x.link.Link != link.Connected && (lost || x.loaded || x.link.Note == link.NoteBrew)
+	if x.link.Link == link.Connected {
+		return false
+	}
+	if a := x.activity; a.Kind == core.KindBrew && a.Outcome == core.LinkLost {
+		// Both times are of this process and carry the monotonic clock, so it does
+		// not matter if the Pi's clock is set in between. A time before Ended would
+		// count as recent.
+		return x.loaded || x.now.Sub(a.Ended) < lostFor
+	}
+	return x.loaded || x.link.Note == link.NoteBrew
 }
 
 // whyNot says why an agent can't start a brew, or "". The core decides when one

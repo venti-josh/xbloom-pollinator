@@ -331,6 +331,10 @@ func (s *server) tryBrew(ctx context.Context, who caller, in brewIn) error {
 	begun := false
 	defer func() { s.endStart(begun) }()
 
+	// First of all, because a cancel makes the tokens from before it invalid. One
+	// from the page can still come between the beginning of this call and here: the
+	// core has nothing to stop then, and the brew follows. One from an agent can't,
+	// see beginCancel.
 	s.hold("reading")
 	// The token holds for the recipe as it is now. Compared after that, the
 	// revision is of the same content or an older one, never of a newer.

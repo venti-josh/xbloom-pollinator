@@ -349,3 +349,47 @@ func TestSameNameInTwoSessions(t *testing.T) {
 		})
 	})
 }
+
+// Some agents open a session for every call. A look under their name is all they
+// can show for themselves.
+func TestOneSessionPerCall(t *testing.T) {
+	overHTTP(t, func(r *rig, h *httptest.Server, v string) {
+		call := func(tool string, in args) *reply {
+			t.Helper()
+			a, err := r.dial(h, "claude-code", v)
+			must(t, err)
+			defer a.Close()
+			return a.call(tool, in)
+		}
+		in := r.brewArgs("one")
+		r.play(func() {
+			call("start_brew", in).fails("")
+			call("machine_status", nil).ok(nil)
+			call("start_brew", in).ok(nil)
+			r.clock.Advance(5 * time.Minute)
+			call("start_brew", in).fails("") // a replay
+			r.wantBrews(1)
+			call("machine_status", nil).ok(nil)
+			call("start_brew", in).ok(nil)
+			r.wantBrews(2)
+		})
+	})
+}
+
+// What is remembered of a session goes with it.
+func TestAskingIsForgottenWithTheSession(t *testing.T) {
+	kitchen(t, func(r *rig) {
+		h := r.site()
+		defer h.Close()
+		for range 5 {
+			a := r.open(h, "claude", legacy)
+			a.call("start_brew", args{"recipe_id": "none", "revision": "", "person_confirmed_cup_and_water": true}).fails("")
+			a.Close()
+			synctest.Wait()
+		}
+		r.open(h, "claude", legacy).Close()
+		if n := len(r.s.asked); n != 0 {
+			t.Errorf("%d sessions are remembered", n)
+		}
+	})
+}
