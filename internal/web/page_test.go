@@ -587,7 +587,7 @@ func TestDeletedRecipeOnADial(t *testing.T) {
 
 func TestReleaseTimeWords(t *testing.T) {
 	site(t, func(r *rig) {
-		r.wantWords(r.get("/"), "Take the machine back after", "2 hours", "never")
+		r.wantWords(r.get("/"), "Take the machine back after", "2 hours", "I say so")
 		r.wantNoWords(r.get("/"), "No limit", "Give the xBloom app")
 	})
 }

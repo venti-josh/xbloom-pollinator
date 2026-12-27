@@ -137,3 +137,11 @@ func TestACancelThatOnlySeemsToHaveWorked(t *testing.T) {
 		r.wantNoWords(page, "took the cancel")
 	})
 }
+
+func TestTheAppMayKeepTheMachine(t *testing.T) {
+	site(t, func(r *rig) {
+		page := r.get("/")
+		r.wantWords(page, "Take the machine back after", "I say so")
+		r.wantNoWords(page, "never")
+	})
+}

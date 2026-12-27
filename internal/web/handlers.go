@@ -167,7 +167,7 @@ func (s *server) home(w http.ResponseWriter, r *http.Request) {
 func hourText(h int) string {
 	switch h {
 	case 0:
-		return "never"
+		return "I say so"
 	case 1:
 		return "1 hour"
 	}
