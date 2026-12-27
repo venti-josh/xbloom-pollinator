@@ -1,0 +1,14 @@
+{{define "history"}}{{template "top" .}}{{with .Body}}<main class="narrow">
+<header class="bar">{{if .Deleted}}{{template "back"}}{{else}}<a class="back" href="/recipes/{{.ID}}">{{.Name}}</a>{{end}}</header>
+{{template "notice" $}}<h1>{{if .Deleted}}{{.Name}} was deleted{{else}}History{{end}}</h1>
+{{with .Trouble}}<p class="notice" role="alert">{{.}}</p>
+{{else}}{{if not .Versions}}<p class="quiet">No history yet. It begins with the next change.</p>
+{{end}}{{end}}<ul class="rows">
+{{range .Versions}}<li><div class="what"><span class="name">{{.When}}</span>
+<span class="quiet">{{.What}}{{with .Who}} by {{.}}{{end}}</span></div>
+{{if .Current}}<span class="quiet">Now</span>
+{{else}}<form method="post" action="/recipes/{{$.Body.ID}}/restore"><button name="hash" value="{{.Hash}}">Restore</button></form>
+{{end}}</li>
+{{end}}</ul>
+</main>{{end}}
+{{template "bottom"}}{{end}}

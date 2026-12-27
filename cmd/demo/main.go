@@ -1,0 +1,219 @@
+// Command demo serves the page with a pretend machine and made-up recipes, to
+// look at it without a coffee machine. It listens on this computer only, keeps
+// nothing, and never touches Bluetooth.
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/venti-josh/xbloom-pollinator/internal/core"
+	"github.com/venti-josh/xbloom-pollinator/internal/fakemachine"
+	"github.com/venti-josh/xbloom-pollinator/internal/library"
+	"github.com/venti-josh/xbloom-pollinator/internal/link"
+	"github.com/venti-josh/xbloom-pollinator/internal/recipe"
+	"github.com/venti-josh/xbloom-pollinator/internal/web"
+)
+
+var states = []string{"ready", "off", "released", "armed", "brewing", "agent", "unknown-state", "inferred", "slow", "no-water", "stale-dial", "unknown-dial", "empty", "damaged"}
+
+func main() {
+	port := flag.Int("port", 8080, "the port on 127.0.0.1")
+	state := flag.String("state", "ready", "what to begin with: "+strings.Join(states, ", "))
+	brew := flag.Duration("brew", time.Minute, "how long a brew takes")
+	shared := flag.String("import", "", "a file with a reply of xBloom's, for every import instead of asking xBloom")
+	flag.Parse()
+	if !slices.Contains(states, *state) {
+		log.Fatalf("there is no state %q", *state)
+	}
+	if err := run(*port, *state, *brew, *shared); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(port int, state string, brewTime time.Duration, shared string) error {
+	stop, stopped := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopped()
+	dir, err := os.MkdirTemp("", "pollinator-demo-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	recipes, statePath := filepath.Join(dir, "recipes"), filepath.Join(dir, "state", "state.json")
+	if err := fill(recipes, statePath, state); err != nil {
+		return err
+	}
+
+	clock := link.SystemClock()
+	machine := fakemachine.New(clock, log.Printf)
+	machine.StartInAuto()
+	machine.Set(func(b *fakemachine.Behavior) {
+		b.BrewTime = brewTime
+		b.NoWater = state == "no-water"
+		b.SwallowCommit = state == "slow"
+		b.NoStateReport = state == "unknown-state" || state == "inferred"
+		b.ShortAck = state == "unknown-state"
+	})
+	if state == "off" {
+		machine.PowerOff()
+	}
+
+	lib, err := library.Open(recipes)
+	if err != nil {
+		return err
+	}
+	owner := link.NewOwner(machine, clock)
+	svc, err := core.New(lib, owner, statePath, clock)
+	if err != nil {
+		return err
+	}
+	running, end := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	go machine.Run(running)
+	go func() { owner.Run(running); close(ended) }()
+	defer func() { svc.Close(); end(); <-ended }()
+
+	if err := begin(stop, machine, owner, svc, state); err != nil {
+		return fmt.Errorf("could not begin with %q: %w", state, err)
+	}
+
+	options := []web.Option{web.Until(stop)}
+	if shared != "" {
+		options = append(options, web.ImportClient(&http.Client{Transport: reply(shared)}))
+	}
+	server := web.Server(web.New(svc, lib, owner, options...))
+	server.Addr = fmt.Sprintf("127.0.0.1:%d", port)
+	failed := make(chan error, 1)
+	go func() { failed <- server.ListenAndServe() }()
+	fmt.Printf("http://%s (%s)\n", server.Addr, state)
+	select {
+	case err := <-failed:
+		return err
+	case <-stop.Done():
+	}
+	limit, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return server.Shutdown(limit)
+}
+
+// begin brings the machine and the dial to where the demo starts.
+func begin(ctx context.Context, m *fakemachine.Machine, o *link.Owner, svc *core.Service, state string) error {
+	if state == "off" || state == "empty" {
+		return nil
+	}
+	if err := connected(ctx, o); err != nil {
+		return err
+	}
+	switch state {
+	case "ready", "no-water", "slow", "stale-dial", "brewing", "agent":
+		if err := svc.PutOnDial(ctx, [3]string{"morning-v60", "ethiopia-light", "decaf-evening"}, "owner"); err != nil {
+			return err
+		}
+	}
+	switch state {
+	case "released":
+		return svc.Release()
+	case "armed":
+		m.SetState(0x1F)
+	case "inferred":
+		m.SetState(0x1F)
+		m.DropLink()
+		return connected(ctx, o)
+	case "stale-dial":
+		m.DropAfter(3)
+		if err := svc.PutOnDial(ctx, [3]string{}, "owner"); !errors.Is(err, core.ErrPresetsNotSaved) {
+			return fmt.Errorf("the dial is not stale: %w", err)
+		}
+		m.PowerOff()
+		m.PowerOn()
+		return connected(ctx, o)
+	case "brewing", "agent":
+		author := map[string]string{"brewing": "owner", "agent": "agent:kitchen-helper"}[state]
+		token, err := svc.BrewToken("morning-v60")
+		if err != nil {
+			return err
+		}
+		return svc.Brew(ctx, "morning-v60", token, true, author)
+	}
+	return nil
+}
+
+func connected(ctx context.Context, o *link.Owner) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	for o.Status().Link != link.Connected {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	select { // the machine's own first words
+	case <-ctx.Done():
+	case <-time.After(2500 * time.Millisecond):
+	}
+	return nil
+}
+
+// fill makes up a library.
+func fill(recipes, statePath, state string) error {
+	if err := os.MkdirAll(recipes, 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o755); err != nil {
+		return err
+	}
+	if state == "empty" {
+		return nil
+	}
+	pour := func(ml, temp int, pattern string, agitate bool, pause int, flow float64) recipe.Pour {
+		return recipe.Pour{VolumeML: ml, TempC: temp, Pattern: pattern, Agitate: agitate, PauseS: pause, FlowRate: flow}
+	}
+	files := map[string][]byte{}
+	for id, r := range map[string]recipe.Recipe{
+		"morning-v60":    {Name: "Morning V60", DoseG: 15, Grind: 58, RPM: 120, Pours: []recipe.Pour{pour(45, 93, "spiral", true, 30, 3), pour(105, 92, "spiral", false, 15, 3.2), pour(90, 90, "ring", false, 0, 3.2)}},
+		"ethiopia-light": {Name: "Ethiopia, light roast", Notes: "Finer than the others. Good with soft water.", DoseG: 18, Grind: 52, RPM: 100, Pours: []recipe.Pour{pour(54, 95, "spiral", true, 40, 3), pour(120, 94, "spiral", false, 20, 3.5), pour(114, 93, "center", false, 0, 3.5)}},
+		"decaf-evening":  {Name: "Decaf for the evening", DoseG: 12, Grind: 60, RPM: 90, Pours: []recipe.Pour{pour(36, 90, "spiral", false, 30, 3), pour(144, 88, "ring", false, 0, 3)}},
+		"small-cup":      {Name: "Small cup", DoseG: 8, Grind: 48, RPM: 80, Pours: []recipe.Pour{pour(24, 93, "center", false, 25, 3), pour(96, 92, "spiral", false, 0, 3)}},
+		"shop-ground":    {Name: "Ground at the shop, for guests who like it strong and a little bitter", DoseG: 16, Grind: 0, RPM: 60, Pours: []recipe.Pour{pour(48, 92, "spiral", true, 30, 3), pour(160, 90, "spiral", false, 0, 3)}},
+	} {
+		files[id] = r.YAML()
+	}
+	if state == "damaged" {
+		files["old-notes"] = []byte("name: Old notes\npours: [\n")
+		files["too-strong"] = bytes.Replace(files["morning-v60"], []byte("dose: 15"), []byte("dose: 40"), 1)
+		if err := os.WriteFile(statePath, []byte("{"), 0o600); err != nil {
+			return err
+		}
+	}
+	for id, data := range files {
+		if err := os.WriteFile(filepath.Join(recipes, id+".yaml"), data, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// reply answers every request with a file.
+type reply string
+
+func (f reply) RoundTrip(*http.Request) (*http.Response, error) {
+	data, err := os.ReadFile(string(f))
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(data))}, nil
+}

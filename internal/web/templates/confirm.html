@@ -1,0 +1,21 @@
+{{define "confirm"}}{{template "top" .}}<main class="narrow confirming" data-fresh>
+<header class="bar">{{template "back"}}</header>
+{{template "status" .}}
+{{with .Body}}<section class="confirm">
+<h2 class="big-name">{{.Row.Name}}</h2>
+{{if .Trouble}}<p class="notice" role="alert">{{.Trouble}} <a href="/recipes/{{.Row.ID}}">Open it</a></p>
+{{else}}<dl class="facts">
+<div><dt>Coffee</dt><dd>{{.Row.Dose}}</dd></div>
+<div><dt>Water</dt><dd>{{.Row.Water}}</dd></div>
+<div><dt>Grind</dt><dd>{{.Row.GrindSize}}</dd></div>
+</dl>
+{{if .Ground}}<p>The machine doesn’t grind for this one: put in ground coffee.</p>
+{{end}}{{template "notice" $}}<form method="post" action="/brew" class="consent" data-wait="Starting…" data-lost="The Pi didn’t answer. The brew may be running: look at the machine.">
+<input type="hidden" name="id" value="{{.Row.ID}}">
+<input type="hidden" name="token" value="{{.Token}}">
+<label class="check"><input type="checkbox" name="confirmed" value="yes" required autocomplete="off"> <span>Cup and water in place</span></label>
+<button class="primary big">Brew</button>
+</form>
+{{end}}</section>
+{{end}}</main>
+{{template "bottom"}}{{end}}

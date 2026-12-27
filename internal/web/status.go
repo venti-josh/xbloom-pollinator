@@ -1,0 +1,262 @@
+package web
+
+import (
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/venti-josh/xbloom-pollinator/internal/core"
+	"github.com/venti-josh/xbloom-pollinator/internal/link"
+	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
+)
+
+// recent is how long what went wrong is shown, and how long a brew whose end is
+// not known is taken to be possibly running. None takes nearly as long.
+const recent = 30 * time.Minute
+
+// Status is what the page says about the machine, in words for the person making
+// coffee. An empty text is not shown.
+type Status struct {
+	Link     string `json:"link"`    // of link.LinkState
+	Machine  string `json:"machine"` // what it is doing, for programs
+	Inferred bool   `json:"inferred"`
+
+	Tone     string `json:"tone"` // ok, busy, off or bad
+	Line     string `json:"line"` // the link, if the headline is about the machine
+	Headline string `json:"headline"`
+	Detail   string `json:"detail"`
+	Brew     string `json:"brew"`    // which one, and who started it
+	Outcome  string `json:"outcome"` // what is to be known about its end
+	Weights  string `json:"weights"`
+	Note     string `json:"note"`
+
+	Cancel  bool   `json:"cancel"`  // something could be loaded, brewing or unknown
+	Release bool   `json:"release"` // the app can be let in
+	Acquire string `json:"acquire"` // what the button says
+	Dial    string `json:"dial"`    // changes when the dial was written
+}
+
+// snapshot is what a Status is made of.
+type snapshot struct {
+	now      time.Time
+	link     link.Status
+	activity core.Activity // Kind is empty if there was none
+	since    time.Time     // of a release
+	until    time.Time
+	released bool
+	// Calls from the page that have not returned. The core's activity begins a
+	// moment after a Brew or PutOnDial does.
+	starting, writing, cancelling bool
+}
+
+func (s *server) look() snapshot {
+	x := snapshot{now: s.now(), link: s.owner.Status(), starting: s.starting.Load() > 0, writing: s.writing.Load() > 0, cancelling: s.cancelling.Load() > 0}
+	x.activity, _ = s.svc.Activity()
+	x.since, x.until, x.released = s.svc.Released()
+	return x
+}
+
+var stateNames = map[protocol.State]string{
+	protocol.Unknown: "unknown", protocol.Idle: "idle", protocol.AutoSelector: "auto selector", protocol.Armed: "armed",
+	protocol.Brewing: "brewing", protocol.Paused: "paused", protocol.Done: "done", protocol.Error: "error",
+	protocol.Loading: "loading", protocol.AwaitingConfirm: "awaiting confirm", protocol.SavingPresets: "saving presets",
+	protocol.PresetsSaved: "presets saved",
+}
+
+func (x snapshot) view() Status {
+	m := x.link.Machine
+	v := Status{Link: x.link.Link.String(), Machine: stateNames[m.State], Inferred: x.link.StateInferred}
+	connected := x.link.Link == link.Connected
+	if connected {
+		v.Line = "Connected"
+		v.Headline, v.Detail, v.Tone = machineWords(m)
+		if x.link.StateInferred && m.State != protocol.Unknown {
+			first, n := utf8.DecodeRuneInString(v.Headline)
+			v.Headline = "Probably " + string(unicode.ToLower(first)) + v.Headline[n:]
+			v.Detail = "The machine hasn’t said so itself. Look at it to be sure."
+		}
+	} else {
+		v.linkWords(x)
+	}
+
+	a := x.activity
+	brew, running := a.Kind == core.KindBrew, a.Kind != "" && a.Outcome == core.Running
+	ended := !running && a.Kind != "" && x.now.Sub(a.Ended) < recent
+	atRest := connected && !x.link.StateInferred && harmless(m.State)
+	lost := brew && ended && (a.Outcome == core.LinkLost || a.Outcome == core.Unknown)
+	unwatched := x.link.Note == link.NoteBrew && x.now.Sub(x.link.Since) < recent
+	writing := x.writing || running && a.Kind == core.KindDial
+
+	switch {
+	case x.cancelling:
+		v.Tone, v.Headline, v.Detail = "busy", "Cancelling…", "This can take 10 seconds."
+	case writing:
+		v.Tone, v.Headline, v.Detail = "busy", "Writing the dial", "This takes a few seconds. Leave the machine on."
+	case brew && running && a.Detail != "": // it says that it rests, too soon to be believed
+		v.Tone, v.Headline, v.Detail = "busy", "Not sure the brew has ended", ""
+	case (x.starting || brew && running) && !(connected && (m.State == protocol.Brewing || m.State == protocol.Paused)):
+		v.Tone, v.Headline, v.Detail = "busy", "Starting the brew", "This can take up to 40 seconds."
+	}
+	if brew {
+		v.brewWords(x, running, ended, atRest)
+	}
+	if connected && (m.State == protocol.Brewing || m.State == protocol.Paused || m.State == protocol.Done) && m.WaterG >= 1 {
+		v.Weights = fmt.Sprintf("Water %.0f g · Cup %.0f g", m.WaterG, m.CoffeeG)
+	}
+	switch x.link.Note {
+	case link.NoteBrew:
+		if !atRest && unwatched && !(brew && a.Outcome == core.LinkLost) {
+			v.Note = x.link.Note + ". It may still be running: check the machine."
+		}
+	case link.NotePresets:
+		if !atRest {
+			v.Note = x.link.Note + "."
+		}
+	case "":
+	default:
+		v.Note = x.link.Note + "."
+	}
+
+	if connected {
+		v.Cancel = !atRest
+	} else {
+		v.Cancel = lost || unwatched
+	}
+	// The core refuses it while the dial's recipes are on their way, and says so.
+	v.Cancel = v.Cancel || writing || x.starting || x.cancelling || brew && running
+	switch {
+	case x.released || x.link.Link == link.Released || x.link.Link == link.Releasing:
+		v.Acquire = "Take it back"
+	case x.link.Link == link.MachineOff:
+		v.Acquire = "Try now"
+	}
+	v.Release = !x.released && !running && !writing && !x.starting && !x.cancelling && !(connected && pouring(m.State))
+	if a.Kind == core.KindDial && !running {
+		v.Dial = a.Ended.UTC().Format(time.RFC3339Nano)
+	}
+	return v
+}
+
+// linkWords is for a machine that is not connected: nothing is known of it.
+func (v *Status) linkWords(x snapshot) {
+	v.Tone = "off"
+	switch x.link.Link {
+	case link.Connecting:
+		v.Headline, v.Tone = "Connecting…", "busy"
+	case link.MachineOff:
+		v.Headline, v.Detail = "Machine off or asleep", "Still trying to connect."
+	case link.Released:
+		if !x.released {
+			v.Headline, v.Tone = "Taking the machine back…", "busy"
+			return
+		}
+		v.Headline = "Released to the app since " + clock(x.since, x.now)
+		v.Detail = "Until you take it back."
+		if !x.until.IsZero() {
+			v.Detail = "Until you take it back, or until " + clock(x.until, x.now) + "."
+		}
+	case link.Releasing:
+		v.Headline, v.Tone = "Letting go of the machine…", "busy"
+	}
+}
+
+func (v *Status) brewWords(x snapshot, running, ended, atRest bool) {
+	a := x.activity
+	name := a.RecipeName
+	switch {
+	case running:
+		v.Brew = name + " · started by " + who(a.Author) + " at " + clock(a.Started, x.now)
+		v.Outcome = a.Detail
+	case !ended:
+	case a.Outcome == core.Done:
+		if x.link.Machine.State == protocol.Done {
+			v.Brew = name
+		}
+	default:
+		how := string(a.Outcome)
+		if a.Outcome == core.Unknown {
+			how = "not confirmed"
+		}
+		v.Brew = name + " · " + how + " at " + clock(a.Ended, x.now)
+		switch {
+		case a.Outcome == core.Refused && x.link.Machine.State == protocol.Error: // the same news, once
+			v.Outcome, v.Detail = a.Detail, ""
+		case a.Outcome == core.LinkLost && atRest:
+			v.Outcome = "The machine is at rest again. How the brew ended isn’t known."
+		default:
+			v.Outcome = a.Detail
+		}
+	}
+}
+
+func machineWords(m protocol.Event) (headline, detail, tone string) {
+	switch m.State {
+	case protocol.Idle, protocol.AutoSelector:
+		return "Ready to brew", "", "ok"
+	case protocol.Armed:
+		return "A recipe is loaded", "It brews if someone presses the button on the machine.", "busy"
+	case protocol.Loading:
+		return "Loading a recipe", "", "busy"
+	case protocol.AwaitingConfirm:
+		return "About to brew", "", "busy"
+	case protocol.Brewing:
+		return "Brewing", "", "busy"
+	case protocol.Paused:
+		return "Paused", "", "busy"
+	case protocol.Done:
+		return "Coffee is ready", "", "ok"
+	case protocol.SavingPresets:
+		return "Saving the dial", "If the machine shows RETRY, try turning it off and on.", "busy"
+	case protocol.PresetsSaved:
+		return "The dial is saved", "", "ok"
+	case protocol.Error:
+		switch m.ErrorCode {
+		case 0x0C:
+			return "Out of water", "Look at its screen before you refill it: it may go on with the brew.", "bad"
+		case 0x0F:
+			return "Out of beans", "Look at its screen before you refill them: it may go on with the brew.", "bad"
+		}
+		return "The machine reports a problem", "Look at its screen.", "bad"
+	}
+	return "Not sure what the machine is doing", "It hasn’t said. Look at the machine.", "busy"
+}
+
+// harmless is a state in which nothing is loaded or brewing. Error is not one: a
+// machine that ran out of water or beans may go on when it has some.
+func harmless(s protocol.State) bool {
+	switch s {
+	case protocol.Idle, protocol.AutoSelector, protocol.Done, protocol.SavingPresets, protocol.PresetsSaved:
+		return true
+	}
+	return false
+}
+
+// pouring is a state in which the core does not let go of the machine.
+func pouring(s protocol.State) bool {
+	return s == protocol.AwaitingConfirm || s == protocol.Brewing || s == protocol.Paused
+}
+
+// who names an author to the owner.
+func who(author string) string {
+	if author == owner {
+		return "you"
+	}
+	if name := strings.TrimPrefix(author, "agent:"); name != "" {
+		return name + " (agent)"
+	}
+	return "an agent"
+}
+
+// clock is a time as a person says it, with the day if that is not today.
+func clock(t, now time.Time) string {
+	t, now = t.Local(), now.Local()
+	if t.YearDay() == now.YearDay() && t.Year() == now.Year() {
+		return t.Format("15:04")
+	}
+	if t.Year() == now.Year() {
+		return t.Format("2 Jan, 15:04")
+	}
+	return t.Format("2 Jan 2006, 15:04")
+}
