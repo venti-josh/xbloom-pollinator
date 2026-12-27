@@ -25,11 +25,13 @@ if (here.searchParams.has('n')) {
 // Status
 
 const card = $('#status');
+const wide = matchMedia('(min-width: 900px)'); // the card has a Cancel of its own
 let stream, retry, silence;
 let last = {}; // what the Pi said last
 let over; // when to stop saying that a brew was cancelled, should the Pi fall silent
 let heard; // called with the next status
 let sent; // the status of a brew that was sent and is not answered
+const cancels = new Set(); // what gives up each Cancel that was sent and is not answered
 
 function show(status) {
   last = status;
@@ -38,6 +40,9 @@ function show(status) {
   if (status.cancelled) over = setTimeout(() => { last = {...last, cancelled: ''}; paint(); }, 7000);
   clearTimeout(silence);
   silence = setTimeout(lost, 25000); // the Pi speaks every 10 s
+  // With nothing left to cancel, an answer that is missing is not waited for: it
+  // would keep the next brew's Cancel from being tapped.
+  if (!status.cancel && !sent) for (const giveUp of cancels) giveUp();
   if (card) {
     card.classList.remove('is-old', 'is-lost');
     $('.lost', card).hidden = true;
@@ -195,10 +200,10 @@ function say(form, text) {
   el.hidden = !text;
 }
 
-async function post(form, body) {
+async function post(form, body, stop) {
+  setTimeout(() => stop.abort(), (form.dataset.limit || 30) * 1000);
   const answer = await fetch(form.action, {
-    method: 'POST', body, headers: {Accept: 'application/json'},
-    signal: AbortSignal.timeout((form.dataset.limit || 30) * 1000),
+    method: 'POST', body, headers: {Accept: 'application/json'}, signal: stop.signal,
   });
   const text = await answer.text();
   if ((answer.headers.get('Content-Type') || '').startsWith('application/json')) return JSON.parse(text);
@@ -239,9 +244,13 @@ document.addEventListener('submit', async e => {
     scrollTo({top: 0});
   }
 
-  let failure;
+  let failure, settled = false;
+  const stop = new AbortController();
+  const giveUp = () => { settled = true; stop.abort(); };
+  if (stay) cancels.add(giveUp);
   try {
-    const {location: to, text: said, refused} = await post(form, body);
+    const {location: to, text: said, refused} = await post(form, body, stop);
+    cancels.delete(giveUp);
     if (to && !stay) {
       if (latest !== form) { // Cancel came after it
         sent = undefined;
@@ -257,11 +266,13 @@ document.addEventListener('submit', async e => {
     if (stay) {
       // What takes Cancel's place comes with the status. Until then it stays off.
       await fresh();
-      if (card && all('.says p:not([hidden])', card).some(p => p.textContent === failure)) failure = '';
+      // On a phone the card may be off the screen, and the bar never is.
+      if (card && wide.matches && all('.says p:not([hidden])', card).some(p => p.textContent === failure)) failure = '';
     }
   } catch {
-    failure = form.dataset.lost || 'The Pi didn’t answer. Reload the page to see where things stand.';
+    failure = settled ? '' : form.dataset.lost || 'The Pi didn’t answer. Reload the page to see where things stand.';
   }
+  cancels.delete(giveUp);
   if (latest === form) latest = undefined;
   if (brew) {
     // This form is never sent again. The question comes back, as a new one, when
