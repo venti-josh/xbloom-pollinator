@@ -30,8 +30,11 @@ const (
 // machine's serial number and Bluetooth address. Captures of this output are
 // published. Where it cannot tell what bytes are, it hides them.
 type redactor struct {
-	off     bool     // show everything
-	secrets [][]byte // byte strings learned to be private
+	off bool // show everything
+	// hideUnknown hides the data of all but state and weight notifications,
+	// for when replies may hold a serial number that has not been learned.
+	hideUnknown bool
+	secrets     [][]byte // byte strings learned to be private
 }
 
 // rxFrame is one frame of a packet, ready to print.
@@ -57,6 +60,11 @@ func (r *redactor) render(b []byte) rxFrame {
 	switch {
 	case len(b) > 3 && b[3] == infoLowByte:
 		r.machineInfo(&rx, b, err)
+	case r.hideUnknown && !r.off && !(err == nil && plain(f)):
+		rx.hex, rx.desc = hidden(b), "data hidden"
+		if err == nil {
+			rx.desc = describe(f) + ", data hidden"
+		}
 	case err == nil:
 		rx.hex, rx.desc = r.hex(b, nil), describe(f)
 	case r.off || harmless(b):
@@ -68,6 +76,17 @@ func (r *redactor) render(b []byte) rxFrame {
 	rx.desc = r.text(rx.desc)
 	return rx
 }
+
+// plain reports whether a frame has no room for anything private.
+func plain(f protocol.Frame) bool {
+	_, state := stateOf(f)
+	_, _, weight := weightOf(f)
+	return state || weight || len(f.Payload) <= 1
+}
+
+// secretRun is how much of a secret is enough to hide, so that a piece of one
+// does not show.
+const secretRun = 6
 
 // harmless reports whether an unreadable element is plainly the start of some
 // other notification, with no machine information frame inside it.
@@ -153,22 +172,21 @@ func textField(b []byte) (string, bool) {
 	return s, true
 }
 
-// hex renders b with "xx" for the masked bytes and for any learned secret.
+// hex renders b with "xx" for the masked bytes and for any run of a learned
+// secret.
 func (r *redactor) hex(b []byte, mask []bool) string {
 	if mask == nil {
 		mask = make([]bool, len(b))
 	}
 	if !r.off {
 		for _, s := range r.secrets {
-			for from := 0; ; {
-				i := bytes.Index(b[from:], s)
-				if i < 0 {
-					break
+			n := min(len(s), secretRun)
+			for i := 0; i+n <= len(b); i++ {
+				if bytes.Contains(s, b[i:i+n]) {
+					for j := range n {
+						mask[i+j] = true
+					}
 				}
-				for j := range s {
-					mask[from+i+j] = true
-				}
-				from += i + 1
 			}
 		}
 	}

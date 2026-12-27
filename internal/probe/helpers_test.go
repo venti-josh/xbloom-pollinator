@@ -137,6 +137,7 @@ var testPace = pace{
 	dose:         time.Millisecond,
 	cup:          time.Millisecond,
 	arm:          100 * time.Millisecond,
+	baseline:     10 * time.Millisecond,
 	afterCancel:  20 * time.Millisecond,
 	weights:      time.Hour,
 	connect:      time.Second,

@@ -1,5 +1,5 @@
 // Command probe is a diagnostic tool for the Bluetooth link to the machine.
-// Run it with --help. It cannot start a brew.
+// Run it with --help. It never sends commit or start.
 package main
 
 import (

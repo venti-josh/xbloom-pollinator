@@ -12,8 +12,9 @@ import (
 	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
 )
 
-// sendable is every command this tool can write. Commit (0x1F42) and start
-// (0x9E46) are not in it, so no subcommand can brew.
+// sendable is every documented command this tool can write, all of the command
+// type. Commit (0x1F42) and start (0x9E46) are not in it, and try-read's one
+// frame is confined to codes far from them, so no subcommand can brew.
 var sendable = map[uint16]bool{
 	0x1FA4: true, // session start
 	0x1F56: true, // status handshake
@@ -27,6 +28,7 @@ var sendable = map[uint16]bool{
 type pace struct {
 	sessionStart, handshake, dose, cup time.Duration // after each load step
 	arm                                time.Duration // for the armed state
+	baseline                           time.Duration // before try-read sends
 	afterCancel                        time.Duration
 	weights                            time.Duration // between weight summaries
 	connect                            time.Duration // for one attempt
@@ -40,6 +42,7 @@ var defaultPace = pace{
 	dose:         400 * time.Millisecond,
 	cup:          400 * time.Millisecond,
 	arm:          10 * time.Second,
+	baseline:     3 * time.Second,
 	afterCancel:  5 * time.Second,
 	weights:      10 * time.Second,
 	connect:      45 * time.Second,
@@ -68,6 +71,9 @@ type session struct {
 	sawState      bool
 	sawInfo       bool
 	lost          uint64
+
+	try     *attempted    // what try-read may send
+	observe func(rxFrame) // sees each frame received
 }
 
 func newSession(t link.Transport, out io.Writer, p pace) *session {
@@ -109,13 +115,20 @@ func (s *session) send(ctx context.Context, b []byte) error {
 	if err != nil {
 		return fmt.Errorf("probe: will not send %x: %w", b, err)
 	}
-	if !sendable[f.Cmd] {
+	first := s.try.allows(f)
+	if !first && !(f.Type == protocol.TypeCommand && sendable[f.Cmd]) {
 		return fmt.Errorf("probe: will not send command 0x%04X", f.Cmd)
 	}
-	if err := s.t.Write(ctx, b); err != nil {
-		return fmt.Errorf("write %s: %w", commandNames[f.Cmd], err)
+	name := commandNames[f.Cmd]
+	if first {
+		// Once, even if the write fails: it may still have gone.
+		s.try.sent = true
+		name = fmt.Sprintf("try-read code %d", f.Cmd)
 	}
-	s.line("tx", hex.EncodeToString(b)+"  "+commandNames[f.Cmd])
+	if err := s.t.Write(ctx, b); err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	s.line("tx", hex.EncodeToString(b)+"  "+name)
 	return nil
 }
 
@@ -124,6 +137,9 @@ func (s *session) receive(packet []byte, until func(protocol.Frame) bool) (hit b
 	for _, rx := range s.red.packet(packet) {
 		s.notifications++
 		s.sawInfo = s.sawInfo || rx.info
+		if s.observe != nil {
+			s.observe(rx)
+		}
 		if rx.ok {
 			s.acked[rx.frame.Cmd] = true
 			if state, ok := stateOf(rx.frame); ok {
