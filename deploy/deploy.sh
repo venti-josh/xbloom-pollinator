@@ -57,7 +57,7 @@ clean() {
 	fi
 	if [ -n "$remote" ]; then
 		# shellcheck disable=SC2029 # remote is checked below
-		ssh -- "$host" "cd '$remote' && rm -f pollinator pollinator.service journald.conf on-pi.sh && cd / && rmdir '$remote'" || true
+		ssh -- "$host" "cd '$remote' && rm -f pollinator pollinator.service on-pi.sh && cd / && rmdir '$remote'" 2>/dev/null || true
 	fi
 }
 trap clean EXIT
@@ -101,12 +101,18 @@ case $folder in
 *) fail "The Pi gave an unexpected folder name." ;;
 esac
 echo "Copying."
-scp -q -- "$build/pollinator" "$deploy/pollinator.service" "$deploy/journald.conf" "$deploy/on-pi.sh" "$host:$remote/"
+scp -q -- "$build/pollinator" "$deploy/pollinator.service" "$deploy/on-pi.sh" "$host:$remote/"
 
 # 4. Install and restart. With -t, sudo can ask for a password.
 echo "Installing. This takes a minute or two."
+code=0
 # shellcheck disable=SC2029 # all three are checked above
-ssh -t -- "$host" "sudo bash '$remote/on-pi.sh' install '$remote' '$version' '$go_on'" || fail "The new version was not installed: see above."
+ssh -t -- "$host" "sudo bash '$remote/on-pi.sh' install '$remote' '$version' '$go_on'" || code=$?
+if [ "$code" -eq 255 ]; then
+	remote='' # the Pi may still need the files, and removes them itself
+	fail "Lost the connection. The Pi may still be finishing, or putting the previous version back. In a few minutes, check $url/api/version. The new version is $version."
+fi
+[ "$code" -eq 0 ] || fail "The new version was not installed: see above."
 
 # 5. Ask from here too.
 for _ in 1 2 3 4 5; do

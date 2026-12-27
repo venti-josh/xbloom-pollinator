@@ -18,6 +18,16 @@ case $1 in -G) echo "user someone"; echo "hostname pi.example"; exit ;; esac
 while [ "$1" != -- ]; do shift; done
 [ "$2" = "the pi" ] || { echo "wrong host: $2" >&2; exit 255; }
 shift 2
+# The connection drops, and what was begun on the other side goes on.
+case $* in
+*"on-pi.sh' install"*)
+	if [ -e "$T/drop" ]; then
+		rm "$T/drop"
+		bash -c "$*" >"$T/left-alone" 2>&1 </dev/null &
+		exit 255
+	fi
+	;;
+esac
 # Like the real one, it hands one line to a shell on the other side.
 exec bash -c "$*"
 END
@@ -68,7 +78,10 @@ case $* in
 	version=$("$T/usr/local/bin/pollinator" --version)
 	if [ -e "$T/broken" ] && [ "$version" != old ]; then exit 0; fi
 	echo "$version" >"$T/running"
+	pid=$(($(cat "$T/pid" 2>/dev/null || echo 100) + 1))
+	echo "$pid" >"$T/pid"
 	;;
+"show --property MainPID --value pollinator") cat "$T/pid" ;;
 esac
 END
 stub sudo <<'END'
@@ -84,14 +97,45 @@ stub useradd <<'END'
 echo "useradd $*" >>"$T/calls"
 touch "$T/user"
 END
-for name in sleep sync journalctl; do stub "$name" </dev/null; done
+stub sleep <<'END'
+# While this file is there, nothing moves on the Pi, for 10 s at most.
+for ((i = 0; i < 200; i++)); do
+	[ -e "$T/hold" ] || break
+	touch "$T/holding"
+	/bin/sleep 0.05
+done
+[ "$i" -lt 200 ] || rm -f "$T/hold"
+# The new version answers, and then crashes. systemd starts it again.
+if [ "$1" = 10 ] && [ -e "$T/crashes" ] && [ "$(cat "$T/running")" != old ]; then
+	if [ "$(cat "$T/crashes")" = for-good ]; then rm "$T/running"; else echo 999 >"$T/pid"; fi
+fi
+END
+# macOS has no flock. This one takes the same lock, on the file that is open.
+stub flock <<'END'
+[ "$1" = -n ] || exit 64
+exec perl -e 'use Fcntl ":flock"; open(my $f, ">&=", $ARGV[0]) or exit 66; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)' "$2"
+END
+stub df <<'END'
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+if [ -e "$T/full" ]; then echo "/dev/root 1000000 999000 1000 99% /"; else echo "/dev/root 1000000 1000 999000 1% /"; fi
+END
+stub cp <<'END'
+to=${!#}
+if [ -e "$T/cp-fails" ] && [ "${to##*/}" = "$(cat "$T/cp-fails")" ]; then
+	echo half >"$to"
+	echo "cp: no space left on device" >&2
+	exit 1
+fi
+exec /bin/cp "$@"
+END
+for name in sync journalctl; do stub "$name" </dev/null; done
 
 failures=0
 bad() { echo "FAIL $test: $*"; failures=$((failures + 1)); }
 begin() {
 	test=$1
 	T="$top/$1 with a space"
-	mkdir "$T"
+	mkdir "$T" "$T/run"
 	export T POLLINATOR_TEST_ROOT=$T
 	: >"$T/calls"
 	echo '{"link":"connected","machine":"idle","cancel":false}' >"$T/status"
@@ -103,6 +147,7 @@ installed() {
 	chmod +x "$T/usr/local/bin/pollinator"
 	echo old unit >"$T/etc/systemd/system/pollinator.service"
 	echo old >"$T/running"
+	echo 100 >"$T/pid"
 	touch "$T/user"
 }
 run() { # run CODE [ARGUMENT...]
@@ -111,6 +156,11 @@ run() { # run CODE [ARGUMENT...]
 	PATH=$top/bin:$PATH bash "$deploy/deploy.sh" "$@" "the pi" >"$T/out" 2>&1
 	local got=$?
 	[ "$got" = "$want" ] || bad "exit code $got, not $want: $(cat "$T/out")"
+	folder_gone
+}
+# folder_gone checks the folder of the last install.
+folder_gone() {
+	[ ! -e "$T/hold" ] || return 0 # an install is still using it
 	local left
 	left=$(sed -n "s|.*sudo bash '\(/tmp/pollinator\.[A-Za-z0-9]*\)/.*|\1|p" "$T/calls" | tail -1)
 	[ -z "$left" ] || [ ! -e "$left" ] || bad "$left was left on the Pi"
@@ -122,7 +172,16 @@ untouched() {
 	[ "$(now)" = old ] || bad "the program was replaced"
 	[ "$(cat "$T/running")" = old ] || bad "the old version no longer runs"
 	! called "restart pollinator" || bad "it was restarted"
-	[ ! -e "$T/usr/local/bin/pollinator.previous" ] || bad "files were changed"
+	[ "$(cat "$T/etc/systemd/system/pollinator.service")" = "old unit" ] || bad "the unit was replaced"
+	[ ! -e "$T/usr/local/bin/pollinator.unproven" ] || bad "the old version is marked as unproven"
+	no_leftovers
+}
+
+no_leftovers() {
+	local file
+	for file in "$T"/usr/local/bin/*.new "$T"/etc/systemd/system/*.new; do
+		[ ! -e "$file" ] || bad "$file was left"
+	done
 }
 
 begin first-run
@@ -131,10 +190,10 @@ called useradd || bad "no user was created"
 called "GOOS=linux GOARCH=arm GOARM=6 CGO_ENABLED=0" || bad "built for something else"
 [ "$(cat "$T/running")" = "$(now)" ] || bad "the new version does not run"
 cmp -s "$deploy/pollinator.service" "$T/etc/systemd/system/pollinator.service" || bad "the unit is not installed"
-cmp -s "$deploy/journald.conf" "$T/etc/systemd/journald.conf.d/pollinator.conf" || bad "the log settings are not installed"
+[ ! -e "$T/etc/systemd/journald.conf.d" ] || bad "the Pi's log settings were changed"
+no_leftovers
 says "Done. The page is at http://pi.example"
 first=$(now)
-echo mine >"$T/etc/systemd/journald.conf.d/pollinator.conf"
 : >"$T/calls"
 command sleep 1 # versions differ by the second
 test=second-run
@@ -142,7 +201,6 @@ run 0
 ! called useradd || bad "the user was created again"
 [ "$(now)" != "$first" ] || bad "not updated"
 [ "$("$T/usr/local/bin/pollinator.previous" --version)" = "$first" ] || bad "the previous version was not kept"
-[ "$(cat "$T/etc/systemd/journald.conf.d/pollinator.conf")" = mine ] || bad "the log settings were overwritten"
 
 for state in brewing paused "awaiting confirm" armed loading; do
 	begin "during-$state"
@@ -209,6 +267,60 @@ printf '#!/bin/bash\necho unchecked\n' >"$T/usr/local/bin/pollinator"
 touch "$T/usr/local/bin/pollinator.unproven"
 run 0
 [ "$("$T/usr/local/bin/pollinator.previous" --version)" = old ] || bad "a version that was never checked was kept"
+
+for how in once for-good; do
+	begin "crashes-$how-soon-after"
+	installed
+	echo "$how" >"$T/crashes"
+	run 1
+	says "The previous version is back"
+	[ "$(now)" = old ] && [ "$(cat "$T/running")" = old ] || bad "the old version does not run"
+done
+
+begin full-card
+installed
+touch "$T/full"
+run 1
+says "not enough room"
+untouched
+rm "$T/full"
+
+for file in pollinator.new pollinator.service.new pollinator.previous.new pollinator.service.previous.new; do
+	begin "no-room-for-$file"
+	installed
+	echo "$file" >"$T/cp-fails"
+	run 1
+	says "Nothing was changed"
+	untouched
+	rm "$T/cp-fails"
+	run 0
+	[ "$("$T/usr/local/bin/pollinator.previous" --version)" = old ] || bad "the working version was not kept"
+done
+
+begin lost-connection-and-a-second-install
+installed
+touch "$T/drop" "$T/hold"
+run 1
+says "Lost the connection"
+says "http://pi.example/api/version"
+for _ in $(seq 100); do [ -e "$T/holding" ] && break; command sleep 0.05; done
+[ -e "$T/holding" ] || bad "the first install did not go on"
+first=$(now)
+one=$(sed -n "s|.*sudo bash '\(/tmp/pollinator\.[A-Za-z0-9]*\)/.*|\1|p" "$T/calls")
+[ -e "$one/on-pi.sh" ] || bad "the files were taken from under the first install"
+: >"$T/calls"
+run 1 --unclear-ok
+says "Another installation"
+[ "$(now)" = "$first" ] || bad "the second install changed the program"
+! called "restart pollinator" || bad "the second install restarted it"
+rm "$T/hold"
+for _ in $(seq 100); do grep -q "runs on the Pi" "$T/left-alone" && break; command sleep 0.05; done
+grep -q "runs on the Pi" "$T/left-alone" || bad "the first install did not finish: $(cat "$T/left-alone")"
+[ "$(cat "$T/running")" = "$first" ] || bad "the first install's version does not run"
+command sleep 1
+[ ! -e "$one" ] || bad "$one was left on the Pi"
+run 0
+[ "$(now)" != "$first" ] || bad "a later install did nothing"
 
 begin first-run-broken
 touch "$T/broken"

@@ -4,9 +4,13 @@
 
 [Unit]
 Description=xBloom Pollinator
-# Only an order. The program starts without Bluetooth and without a network, and
-# keeps trying.
-After=bluetooth.target network-online.target
+# Only an order: the program starts without Bluetooth and without a network, and
+# keeps trying. It matters most on the way down, which goes the other way round.
+# When the Pi restarts or is switched off, all of these have to stay until the
+# program has cancelled what is loaded on the machine: its Bluetooth goes through
+# D-Bus to BlueZ, and on older releases hciuart is what connects the Pi's own
+# Bluetooth chip.
+After=dbus.service bluetooth.service hciuart.service bluetooth.target network-online.target
 # Never give up starting it again.
 StartLimitIntervalSec=0
 
