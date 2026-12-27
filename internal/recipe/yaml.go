@@ -15,8 +15,12 @@ import (
 )
 
 // Parse reads one recipe written as YAML. It does not judge the values: call
-// Validate for that. An unknown key, a value of the wrong kind, an empty file
-// or more than one document is an error.
+// Validate for that. It refuses what it would otherwise have to guess at: an
+// unknown key, a key or list entry with no value, a value of the wrong kind, a
+// number not written as a plain decimal, an empty file or more than one
+// document. It also refuses a recipe without grind, where 0 is a choice (no
+// grinding) that has to be written. Any other key left out reads as zero, which
+// either is harmless (notes, ratio, agitate, pause) or Validate refuses.
 func Parse(data []byte) (r Recipe, err error) {
 	defer func() {
 		// The YAML library has panicked on malformed input before.
@@ -36,11 +40,14 @@ func Parse(data []byte) (r Recipe, err error) {
 	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return Recipe{}, errors.New("not a recipe file: expected lines such as \"name: Morning cup\"")
 	}
-	if err := dec.Decode(&second); !errors.Is(err, io.EOF) {
-		return Recipe{}, errors.New("a file must hold one recipe: remove the \"---\" and what follows it")
+	switch err := dec.Decode(&second); {
+	case err == nil:
+		return Recipe{}, errors.New("a file must hold one recipe: remove what follows the first one")
+	case !errors.Is(err, io.EOF):
+		return Recipe{}, fmt.Errorf("there is something after the recipe that cannot be read: %w", plain(err))
 	}
 
-	if err := checkWhole(&doc); err != nil {
+	if err := checkValues(&doc); err != nil {
 		return Recipe{}, err
 	}
 
@@ -50,30 +57,85 @@ func Parse(data []byte) (r Recipe, err error) {
 	if err := dec.Decode(&r); err != nil {
 		return Recipe{}, plain(err)
 	}
+	// A map, unlike the file's own lines, includes what "<<" merges in.
+	var keys map[string]any
+	if err := doc.Decode(&keys); err != nil {
+		return Recipe{}, plain(err)
+	}
+	if _, ok := keys["grind"]; !ok {
+		return Recipe{}, errors.New("grind is missing: " + writeGrind)
+	}
 	return r, nil
 }
 
-// checkWhole refuses a fraction where a whole number is wanted, which the YAML
-// library would cut short without saying.
-func checkWhole(n *yaml.Node) error {
-	if n.Kind == yaml.MappingNode {
+const writeGrind = `write the grind size, or "grind: 0" for coffee that is already ground`
+
+// A plain decimal. The YAML library also reads 050 as octal 40, and takes 0x3c
+// and 4_5.
+var decimal = regexp.MustCompile(`^([-+]?((0|[1-9][0-9]*)(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?|[-+]?\.(inf|Inf|INF)|\.(nan|NaN|NAN))$`)
+
+// checkValues refuses what the YAML library would read as something else
+// without saying: no value (read as zero, or the list entry dropped), a number
+// in another form, and a fraction where a whole number is wanted (cut short).
+func checkValues(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.MappingNode:
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			switch n.Content[i].Value {
-			case "grind", "rpm", "volume", "temp", "pause":
-				v := n.Content[i+1]
-				var f float64
-				if v.Decode(&f) == nil && f != math.Trunc(f) {
-					return fmt.Errorf("line %d: \"%g\" is not a whole number", v.Line, f)
-				}
+			if err := checkValue(n.Content[i], n.Content[i+1]); err != nil {
+				return err
+			}
+		}
+	case yaml.SequenceNode:
+		for _, item := range n.Content {
+			if resolved(item).ShortTag() == "!!null" {
+				return fmt.Errorf("line %d: an empty entry in the list (a bare \"-\"): remove it or fill it in", item.Line)
 			}
 		}
 	}
 	for _, c := range n.Content {
-		if err := checkWhole(c); err != nil {
+		if err := checkValues(c); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func checkValue(key, value *yaml.Node) error {
+	v := resolved(value)
+	if v.ShortTag() == "!!null" {
+		how := "give it one or remove the line"
+		if key.Value == "grind" {
+			how = writeGrind
+		}
+		return fmt.Errorf("line %d: %s has no value: %s", key.Line, key.Value, how)
+	}
+	whole := false
+	switch key.Value {
+	case "grind", "rpm", "volume", "temp", "pause":
+		whole = true
+	case "dose", "ratio", "flow":
+	default:
+		return nil // text, or a key that is refused later
+	}
+	if tag := v.ShortTag(); v.Kind != yaml.ScalarNode || tag != "!!int" && tag != "!!float" {
+		return nil // not a number: decoding says so
+	}
+	if !decimal.MatchString(v.Value) {
+		return fmt.Errorf("line %d: %s: write %q as a plain number, without leading zeros or underscores", value.Line, key.Value, v.Value)
+	}
+	var f float64
+	if whole && v.Decode(&f) == nil && f != math.Trunc(f) {
+		return fmt.Errorf("line %d: \"%g\" is not a whole number", value.Line, f)
+	}
+	return nil
+}
+
+// resolved follows an alias to what it names.
+func resolved(n *yaml.Node) *yaml.Node {
+	if n.Kind == yaml.AliasNode {
+		return n.Alias
+	}
+	return n
 }
 
 var (

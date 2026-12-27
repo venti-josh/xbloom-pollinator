@@ -3,6 +3,7 @@ package protocol
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -113,6 +114,22 @@ func TestLoadFramesRefusesInvalid(t *testing.T) {
 	}
 	if steps, err := LoadSteps(recipe.Recipe{}); err == nil || steps != nil {
 		t.Errorf("LoadSteps of nothing = %v, %v", steps, err)
+	}
+}
+
+func TestInvalidRecipeErrorCarriesFields(t *testing.T) {
+	bad := example()
+	bad.Pours[1].TempC = 100
+	_, loadErr := LoadSteps(bad)
+	_, saveErr := SavePresets(example(), bad, example())
+	for _, err := range []error{loadErr, saveErr} {
+		var invalid *recipe.InvalidError
+		if !errors.As(err, &invalid) {
+			t.Fatalf("%v carries no fields", err)
+		}
+		if len(invalid.Problems) != 1 || invalid.Problems[0].Field != "pours[1].temp" {
+			t.Errorf("problems = %+v", invalid.Problems)
+		}
 	}
 }
 

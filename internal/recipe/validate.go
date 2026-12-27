@@ -12,6 +12,17 @@ type FieldError struct {
 	Message string // for the person making coffee
 }
 
+// InvalidError is the refusal of a recipe the machine cannot take.
+type InvalidError struct{ Problems []FieldError }
+
+func (e *InvalidError) Error() string {
+	parts := make([]string, len(e.Problems))
+	for i, p := range e.Problems {
+		parts[i] = p.Field + ": " + p.Message
+	}
+	return "invalid recipe: " + strings.Join(parts, " ")
+}
+
 const (
 	minDose, maxDose     = 1, 18
 	maxGrind             = 80
@@ -108,9 +119,10 @@ func (r Recipe) Validate() []FieldError {
 		return errs // there is no true ratio to compare with
 	}
 	ratio := float64(total) / r.DoseG
+	mostML := maxRatioTenths * int(r.DoseG) / 10
 	switch {
 	case total*10 > maxRatioTenths*int(r.DoseG):
-		add("ratio", "Too much water for this much coffee: 1:%.1f, and the most is 1:25.5.", ratio)
+		add("ratio", "Too much water: %d ml. With %g g of coffee the most is %d ml.", total, r.DoseG, mostML)
 	case ratioOK && r.Ratio != 0 && math.Abs(r.Ratio-ratio) > 0.05+1e-9:
 		add("ratio", "The pours and dose make a ratio of 1:%.1f, not 1:%g. Change it or leave it out.", ratio, r.Ratio)
 	}

@@ -1,6 +1,7 @@
 package recipe
 
 import (
+	"bytes"
 	"math"
 	"reflect"
 	"slices"
@@ -173,7 +174,7 @@ func TestParse(t *testing.T) {
 
 // Parse does not judge values; Validate does.
 func TestParseDoesNotValidate(t *testing.T) {
-	r, err := Parse([]byte("dose: 500\n"))
+	r, err := Parse([]byte("dose: 500\ngrind: 0\n"))
 	if err != nil || r.DoseG != 500 {
 		t.Fatalf("Parse = %+v, %v", r, err)
 	}
@@ -193,7 +194,35 @@ var hostile = []struct {
 	{"id is not a key", "id: x\n", `"id"`},
 	{"duplicate key", "dose: 15\ndose: 16\n", "dose"},
 	{"two documents", "name: a\n---\nname: b\n", "one recipe"},
-	{"second document broken", "name: a\n---\n{", ""},
+	{"second document broken", "name: a\n---\n{", "after the recipe"},
+	{"a document after an end marker", "name: a\n...\nname: b\n", "after the recipe"},
+	{"junk after the recipe", "{name: a, grind: 0} junk\n", "after the recipe"},
+	{"bracket after the recipe", "name: a\n...\n]\n", "after the recipe"},
+	{"no grind key", "name: a\ndose: 15\n", "grind: 0"},
+	{"empty grind", "name: a\ngrind:\ndose: 15\n", "line 2: grind"},
+	{"null grind", "grind: ~\n", "grind: 0"},
+	{"grind null through an alias", "name: &n null\ngrind: *n\n", "line 1: name"},
+	{"empty pause", "grind: 0\npours:\n  - volume: 50\n    pause:\n    flow: 3\n", "line 4: pause"},
+	{"null dose", "grind: 0\ndose: null\n", "line 2: dose"},
+	{"empty notes", "notes:\ngrind: 0\n", "line 1: notes"},
+	{"empty pours", "grind: 0\npours:\n", "line 2: pours"},
+	{"bare dash", "grind: 0\npours:\n  - volume: 50\n  -\n  - volume: 60\n", "line 4: an empty"},
+	{"tilde entry", "grind: 0\npours:\n  - ~\n  - volume: 60\n", "line 3: an empty"},
+	{"bare dash at the end", "grind: 0\npours:\n  - volume: 50\n  -\n", "line 4: an empty"},
+	{"null in a flow list", "grind: 0\npours: [{volume: 50}, null]\n", "line 2: an empty"},
+	{"leading zero", "grind: 0\npours:\n  - volume: 050\n", `line 3: volume: write "050"`},
+	{"leading zero grind", "grind: 060\n", "060"},
+	{"leading zero with nine", "grind: 09\n", "09"},
+	{"negative leading zero", "grind: -010\n", "-010"},
+	{"leading zero float", "grind: 0\ndose: 015.0\n", "015.0"},
+	{"hex", "grind: 0x3c\n", "0x3c"},
+	{"octal", "grind: 0\nrpm: 0o170\n", "0o170"},
+	{"binary", "grind: 0\npours:\n  - temp: 0b1011100\n", "0b1011100"},
+	{"underscore", "grind: 0\npours:\n  - pause: 4_5\n", "4_5"},
+	{"underscore float", "grind: 0\nratio: 1_6.0\n", "1_6.0"},
+	{"tagged octal", "grind: !!int \"050\"\n", "050"},
+	{"octal through an alias", "name: &v 050\ngrind: *v\n", "050"},
+	{"leading zero in a merge", "<<: {grind: 010}\n", "010"},
 	{"wrong type for dose", "dose: heavy\n", "heavy"},
 	{"fraction for temp", "pours:\n  - temp: 92.5\n", "92.5"},
 	{"fraction for grind", "grind: 60.5\n", "60.5"},
@@ -222,6 +251,61 @@ func TestParseRejectsMalformed(t *testing.T) {
 				t.Errorf("error %q is written for a programmer", err)
 			}
 		})
+	}
+}
+
+// Only plain decimals are numbers, but every plain decimal is.
+func TestParseNumbers(t *testing.T) {
+	for in, want := range map[string]float64{"0": 0, "15": 15, "+15": 15, "-1": -1, "0.5": .5, "15.0": 15, ".5": .5, "1e1": 10, "1.5e+01": 15} {
+		r, err := Parse([]byte("grind: 0\ndose: " + in + "\n"))
+		if err != nil || r.DoseG != want {
+			t.Errorf("dose %s = %v, %v", in, r.DoseG, err)
+		}
+	}
+	// Text fields keep what was typed.
+	r, err := Parse([]byte("grind: 0\nname: 050\nnotes: 0x1F\n"))
+	if err != nil || r.Name != "050" || r.Notes != "0x1F" {
+		t.Errorf("Parse = %+v, %v", r, err)
+	}
+}
+
+// An absent key stands where zero is harmless or Validate refuses it.
+func TestParseAbsentKeys(t *testing.T) {
+	r, err := Parse([]byte("grind: 0\npours:\n  - {}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"name", "dose", "rpm", "pours[0].volume", "pours[0].temp", "pours[0].pattern", "pours[0].flow", "pours"}
+	if got := fields(r.Validate()); !slices.Equal(got, want) {
+		t.Errorf("fields = %v, want %v", got, want)
+	}
+	if _, err := Parse([]byte("<<: {grind: 5}\n")); err != nil {
+		t.Errorf("grind from a merge: %v", err)
+	}
+}
+
+func TestTooMuchWaterMessage(t *testing.T) {
+	r := example()
+	r.DoseG, r.Pours = 10, pours(2, 128)
+	errs := r.Validate()
+	want := "Too much water: 256 ml. With 10 g of coffee the most is 255 ml."
+	if len(errs) != 1 || errs[0].Message != want {
+		t.Errorf("errors = %+v", errs)
+	}
+}
+
+// Everything YAML writes reads back equal, whatever its values.
+func TestYAMLRoundTripValues(t *testing.T) {
+	ground := example()
+	ground.Grind = 0
+	odd := example()
+	odd.Name, odd.DoseG, odd.Grind, odd.RPM, odd.Ratio = "", 1e21, -10, 0, 1e-7
+	odd.Pours[0].FlowRate, odd.Pours[1].FlowRate = math.Inf(1), math.Inf(-1)
+	for _, r := range []Recipe{ground, odd} {
+		got, err := Parse(r.YAML())
+		if err != nil || !reflect.DeepEqual(got, r) {
+			t.Errorf("came back as %+v (%v)\n%s", got, err, r.YAML())
+		}
 	}
 }
 
@@ -269,8 +353,12 @@ func FuzzParse(f *testing.F) {
 			return
 		}
 		r.Validate()
-		if _, err := Parse(r.YAML()); err != nil {
-			t.Errorf("cannot read back what was written for %q: %v\n%s", b, err, r.YAML())
+		again, err := Parse(r.YAML())
+		if err != nil {
+			t.Fatalf("cannot read back what was written for %q: %v\n%s", b, err, r.YAML())
+		}
+		if !bytes.Equal(again.YAML(), r.YAML()) {
+			t.Errorf("%q changed:\n%s\nthen\n%s", b, r.YAML(), again.YAML())
 		}
 	})
 }

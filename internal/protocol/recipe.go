@@ -2,10 +2,7 @@ package protocol
 
 import (
 	"encoding/binary"
-	"errors"
-	"fmt"
 	"math"
-	"strings"
 	"time"
 
 	"github.com/venti-josh/xbloom-pollinator/internal/recipe"
@@ -59,17 +56,12 @@ func LoadFrames(r recipe.Recipe) ([][]byte, error) {
 	return frames, nil
 }
 
-// check refuses a recipe the machine cannot take, naming every problem.
+// check refuses a recipe the machine cannot take, with a *recipe.InvalidError.
 func check(r recipe.Recipe) error {
-	problems := r.Validate()
-	if len(problems) == 0 {
-		return nil
+	if problems := r.Validate(); len(problems) > 0 {
+		return &recipe.InvalidError{Problems: problems}
 	}
-	parts := make([]string, len(problems))
-	for i, p := range problems {
-		parts[i] = fmt.Sprintf("%s: %s", p.Field, p.Message)
-	}
-	return errors.New("protocol: " + strings.Join(parts, " "))
+	return nil
 }
 
 const (
