@@ -61,6 +61,7 @@ type Entry struct {
 	Recipe     recipe.Recipe // only the ID is set if the file does not parse
 	Problems   []recipe.FieldError
 	ParseError string
+	Revision   string // of the file's content, to base a change on
 }
 
 // Version is what a recipe held after one commit.
@@ -79,10 +80,11 @@ type Library struct {
 
 	generation atomic.Uint32 // counts repositories set aside
 	warned     sync.Map      // names of files already warned about
+	seen       trails
 
 	// Set by tests, to act while the library is at work.
 	beforeRename func()               // just before a recipe's file is replaced or removed
-	onWalk       func()               // at each commit History looks at
+	onWalk       func()               // at each commit History or Deleted reads
 	onSweep      func() (done func()) // around recording outside changes
 }
 
@@ -105,6 +107,10 @@ var (
 	idPattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	leftoverPattern = regexp.MustCompile("^(" + regexp.QuoteMeta(tempFile) + "|" + regexp.QuoteMeta(tempGit) + ")[0-9]+$")
 )
+
+// errSetAside is what a reader of the history is told when the repository is
+// found damaged and replaced under it.
+var errSetAside = errors.New("the history was set aside as damaged while it was being read: try again")
 
 // errChanged says that a file does not hold what history last recorded of it, so
 // writing over it could lose something.
@@ -187,12 +193,7 @@ func (l *Library) Get(id string) (Entry, error) {
 	if err != nil {
 		return Entry{}, err
 	}
-	r, err := recipe.Parse(data)
-	if err != nil {
-		return Entry{Recipe: recipe.Recipe{ID: id}, ParseError: err.Error()}, nil
-	}
-	r.ID = id
-	return Entry{Recipe: r, Problems: r.Validate()}, nil
+	return entryOf(id, data), nil
 }
 
 // Save writes r and commits it, and returns it with its ID. Without an ID it is
@@ -201,27 +202,58 @@ func (l *Library) Get(id string) (Entry, error) {
 // deleted recipe. A recipe the machine cannot take is refused with a
 // *recipe.InvalidError.
 func (l *Library) Save(r recipe.Recipe, author string) (recipe.Recipe, error) {
+	saved, _, err := l.save(r, nil, author)
+	return saved, err
+}
+
+// save is Save, and SaveIf when there is a base. It returns the recipe given,
+// with its ID, and what the file holds afterwards.
+func (l *Library) save(r recipe.Recipe, base *string, author string) (recipe.Recipe, Entry, error) {
 	none := recipe.Recipe{}
+	refuse := func(err error) (recipe.Recipe, Entry, error) { return none, Entry{}, err }
 	author, err := cleanAuthor(author)
 	if err != nil {
-		return none, err
+		return refuse(err)
 	}
 	if r.ID != "" && !validID(r.ID) {
-		return none, ErrBadID
+		return refuse(ErrBadID)
+	}
+	if r.ID == "" && base != nil && *base != "" {
+		return refuse(errors.New("a new recipe is based on no version"))
 	}
 	if problems := r.Validate(); len(problems) > 0 {
-		return none, &recipe.InvalidError{Problems: problems}
+		return refuse(&recipe.InvalidError{Problems: problems})
+	}
+	data := r.YAML()
+	// The same recipe: the file is left as it was written, comments and all.
+	same := func(current []byte) bool {
+		if current == nil {
+			return false
+		}
+		old, err := recipe.Parse(current)
+		return err == nil && bytes.Equal(old.YAML(), data)
 	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if r.ID != "" {
-		if _, err := l.read(r.ID); err != nil {
-			return none, err
+	id := r.ID
+	if id != "" {
+		current, err := l.current(id)
+		if err != nil {
+			return refuse(err)
+		}
+		// Asked for with a base, what is there already needs no history either.
+		if base != nil && same(current) {
+			return r, entryOf(id, current), nil
+		}
+		if err := checkBase(id, current, base); err != nil {
+			return refuse(err)
+		}
+		if current == nil {
+			return refuse(ErrNotFound)
 		}
 	}
-	data := r.YAML()
-	id := r.ID
+	held := data // by the file afterwards
 	err = l.change(func(repo *repository) error {
 		var current []byte
 		verb := "Update"
@@ -231,26 +263,36 @@ func (l *Library) Save(r recipe.Recipe, author string) (recipe.Recipe, error) {
 				return err
 			}
 		} else {
-			if current, err = l.read(id); err != nil {
+			if current, err = l.current(id); err != nil {
 				return err
 			}
-			// The same recipe: leave the file as it was written, comments and
-			// all.
-			if old, err := recipe.Parse(current); err == nil && bytes.Equal(old.YAML(), data) {
+			if same(current) {
+				held = current
 				return nil
+			}
+			if err := checkBase(id, current, base); err != nil {
+				return err
+			}
+			if current == nil {
+				return ErrNotFound
 			}
 		}
 		return l.write(repo, id, current, data, verb+" "+id, author)
 	})
 	if err != nil {
-		return none, fmt.Errorf("save %s: %w", cmp.Or(id, "a new recipe"), err)
+		return refuse(fmt.Errorf("save %s: %w", cmp.Or(id, "a new recipe"), err))
 	}
 	r.ID = id
-	return r, nil
+	return r, entryOf(id, held), nil
 }
 
 // Delete removes a recipe and commits that. Its history stays.
 func (l *Library) Delete(id, author string) error {
+	return l.delete(id, nil, author)
+}
+
+// delete is Delete, and DeleteIf when there is a base.
+func (l *Library) delete(id string, base *string, author string) error {
 	author, err := cleanAuthor(author)
 	if err != nil {
 		return err
@@ -261,11 +303,22 @@ func (l *Library) Delete(id, author string) error {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if _, err := l.read(id); err != nil {
+	// there returns what is to be removed.
+	there := func() ([]byte, error) {
+		current, err := l.current(id)
+		if err == nil {
+			err = checkBase(id, current, base)
+		}
+		if err == nil && current == nil {
+			err = ErrNotFound
+		}
+		return current, err
+	}
+	if _, err := there(); err != nil {
 		return err
 	}
 	err = l.change(func(repo *repository) error {
-		current, err := l.read(id)
+		current, err := there()
 		if err != nil {
 			return err
 		}
@@ -292,10 +345,10 @@ func (l *Library) History(id string) ([]Version, error) {
 	l.mu.Unlock()
 	var versions []Version
 	if err == nil {
-		versions, err = l.walk(repo, id)
+		versions, _, err = l.walk(repo, id)
 	}
 	if l.generation.Load() != generation {
-		return nil, errors.New("the history was set aside as damaged while it was being read: try again")
+		return nil, errSetAside
 	}
 	return versions, err
 }
@@ -303,30 +356,37 @@ func (l *Library) History(id string) ([]Version, error) {
 // Restore makes a version from the recipe's history current again, byte for
 // byte, as a new commit.
 func (l *Library) Restore(id, hash, author string) error {
+	_, err := l.restore(id, hash, nil, author)
+	return err
+}
+
+// restore is Restore, and RestoreIf when there is a base.
+func (l *Library) restore(id, hash string, base *string, author string) (Entry, error) {
+	refuse := func(err error) (Entry, error) { return Entry{}, err }
 	author, err := cleanAuthor(author)
 	if err != nil {
-		return err
+		return refuse(err)
 	}
 	if !validID(id) {
-		return ErrBadID
+		return refuse(ErrBadID)
 	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	repo, err := l.loadForHistory(id)
 	if err != nil {
-		return err
+		return refuse(err)
 	}
-	versions, err := l.walk(repo, id)
+	versions, _, err := l.walk(repo, id)
 	if err != nil {
-		return err
+		return refuse(err)
 	}
 	if !slices.ContainsFunc(versions, func(v Version) bool { return v.Hash == hash }) {
-		return fmt.Errorf("%w: %s has no such version", ErrNotFound, id)
+		return refuse(fmt.Errorf("%w: %s has no such version", ErrNotFound, id))
 	}
 	data, err := repo.fileAt(plumbing.NewHash(hash), id+extension)
 	if err != nil {
-		return fmt.Errorf("restore %s: that version cannot be read: %w", id, err)
+		return refuse(fmt.Errorf("restore %s: %w: %w", id, ErrUnreadableVersion, err))
 	}
 	old, err := recipe.Parse(data)
 	if err == nil {
@@ -335,7 +395,20 @@ func (l *Library) Restore(id, hash, author string) error {
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("that version of %s cannot be restored: %w", id, err)
+		return refuse(fmt.Errorf("that version of %s cannot be restored: %w", id, err))
+	}
+	restored := entryOf(id, data)
+	if base != nil {
+		current, err := l.current(id)
+		if err != nil {
+			return refuse(err)
+		}
+		if current != nil && bytes.Equal(current, data) {
+			return restored, nil
+		}
+		if err := checkBase(id, current, base); err != nil {
+			return refuse(err)
+		}
 	}
 	message := "Restore " + id + " to " + hash[:7]
 	err = l.change(func(repo *repository) error {
@@ -346,12 +419,18 @@ func (l *Library) Restore(id, hash, author string) error {
 		if err != nil {
 			return err
 		}
+		if base != nil && current != nil && bytes.Equal(current, data) {
+			return nil
+		}
+		if err := checkBase(id, current, base); err != nil {
+			return err
+		}
 		return l.write(repo, id, current, data, message, author)
 	})
 	if err != nil {
-		return fmt.Errorf("restore %s: %w", id, err)
+		return refuse(fmt.Errorf("restore %s: %w", id, err))
 	}
-	return nil
+	return restored, nil
 }
 
 // change readies the repository and runs op. If the file it is changing turns
@@ -911,8 +990,9 @@ func (l *Library) loadForHistory(id string) (*repository, error) {
 	return repo, nil
 }
 
-// walk finds the versions of a recipe in the history.
-func (l *Library) walk(repo *repository, id string) ([]Version, error) {
+// walk finds the versions of a recipe in the history. unread says why the
+// history before the oldest of them could not be looked at, if it could not.
+func (l *Library) walk(repo *repository, id string) (versions []Version, unread, err error) {
 	name := id + extension
 	hashIn := func(t *object.Tree) plumbing.Hash {
 		if e, err := t.FindEntry(name); err == nil {
@@ -920,8 +1000,6 @@ func (l *Library) walk(repo *repository, id string) ([]Version, error) {
 		}
 		return plumbing.ZeroHash
 	}
-	var versions []Version
-	var unread error
 	for c, tree := repo.head, repo.tree; c != nil && unread == nil; {
 		if l.onWalk != nil {
 			l.onWalk()
@@ -943,13 +1021,13 @@ func (l *Library) walk(repo *repository, id string) ([]Version, error) {
 	}
 	if len(versions) == 0 {
 		if unread != nil {
-			return nil, fmt.Errorf("the history of the recipes cannot be read: %w", unread)
+			return nil, unread, fmt.Errorf("the history of the recipes cannot be read: %w", unread)
 		}
 		if _, err := l.read(id); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return versions, nil
+	return versions, unread, nil
 }
 
 // fileAt returns what the file held after the commit.
