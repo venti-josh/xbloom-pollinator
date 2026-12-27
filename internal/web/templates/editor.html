@@ -1,0 +1,65 @@
+{{define "attributes"}} id="{{.Name}}" name="{{.Name}}"{{if .Wrong}} aria-invalid="true" aria-describedby="error-{{.Name}}"{{end}}{{if .Focus}} autofocus{{end}}{{end}}
+
+{{define "input"}}<label class="field"><span>{{.Label}}</span><input{{template "attributes" .}} value="{{.Value}}"{{with .Mode}} inputmode="{{.}}"{{end}} autocomplete="off"></label>{{end}}
+
+{{define "choose"}}<label class="field"><span>{{.Label}}</span><select{{template "attributes" .}}>{{range .Choices}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Text}}</option>{{end}}</select></label>{{end}}
+
+{{define "errors"}}{{range .}}<p class="error" id="error-{{.Field}}">{{tie .Message}}</p>
+{{end}}{{end}}
+
+{{define "notes"}}<label class="field"><span>Notes</span>
+<textarea id="notes" name="notes" rows="{{.Rows}}">
+{{with .Text "notes" ""}}{{.Value}}{{end}}</textarea></label>
+{{end}}
+
+{{define "editor"}}{{template "top" .}}{{with .Body}}<main class="narrow editor">
+<header class="bar">{{template "back"}}
+<h1 class="hidden-title">{{$.Title}}</h1>
+<button class="primary" form="recipe">Save</button>
+<p id="said" class="error" role="alert" hidden></p></header>
+{{template "notice" $}}{{if not (or .ID .Imported)}}<form method="post" action="/import" class="import" data-wait="Asking xBloom…" data-lost="The Pi didn’t answer. Try again.">
+<label class="field"><span>Bring one in from xBloom</span><input name="link" value="{{.Link}}" placeholder="Paste a share link" autocomplete="off" inputmode="url" required{{if .LinkErr}} aria-invalid="true" aria-describedby="error-link"{{end}}></label>
+<button>Import</button>
+{{with .LinkErr}}<p class="error" id="error-link">{{.}}</p>{{end}}
+</form>
+{{end}}<form id="recipe" method="post" action="/recipes{{with .ID}}/{{.}}{{end}}" data-wait="Saving…" data-say="said" data-lost="The Pi didn’t answer, so this may not be saved. Tap Save again: that is safe."{{if and .Unsaved (not .LinkErr)}} data-unsaved{{end}}>
+{{if .ID}}<input type="hidden" name="id" value="{{.ID}}">
+<input type="hidden" name="base" value="{{.Base}}">
+{{else}}<input type="hidden" name="key" value="{{.Key}}">
+{{end}}{{with .Imported}}<input type="hidden" name="imported" value="{{.}}">
+{{end}}{{template "input" .Text "name" "Name"}}
+{{template "errors" .Errors "name"}}<div class="fields three">
+{{template "input" .Number "dose" "Dose, g"}}
+{{template "input" .Number "grind" "Grind"}}
+{{template "choose" .RPM}}
+</div>
+{{template "errors" .Errors "dose" "grind" "rpm"}}<p class="quiet">Grind 0 is for coffee that is already ground.</p>
+<div class="heading"><h2>Pours</h2><output id="total" class="tabular">{{.Total}}</output></div>
+{{template "errors" .Errors "pours" "ratio"}}<div id="pours">
+{{range .Pours}}<fieldset class="pour">
+<legend>Pour {{.Number}}</legend>
+<button class="remove" name="do" value="remove:{{.Index}}" formnovalidate{{if .Only}} hidden{{end}}>Remove</button>
+{{if .From}}<input type="hidden" name="{{printf "pours[%d].from" .Index}}" value="{{.From}}">
+{{end}}{{range .Notes}}<p class="warning">{{tie .}}</p>
+{{end}}<div class="fields">
+{{template "input" .Volume}}
+{{template "input" .Temp}}
+{{template "input" .Pause}}
+{{template "choose" .Pattern}}
+{{template "choose" .Flow}}
+<label class="field agitate"><span>Agitate</span><input type="checkbox"{{template "attributes" .Agitate}} value="yes"{{if .Agitate.Value}} checked{{end}}></label>
+</div>
+{{template "errors" .Errors}}</fieldset>
+{{end}}</div>
+<button class="add" name="do" value="add" formnovalidate>Add a pour</button>
+{{template "notes" .}}</form>
+{{if not .Unsaved}}{{with .ID}}<section class="actions" id="actions">
+<a class="button primary brew" href="/recipes/{{.}}/brew" data-show="free"{{if not $.Status.Free}} hidden{{end}}>Brew</a>
+<form method="post" action="/dial" data-wait="Writing $…" data-limit="60" class="letters" data-show="free"{{if not $.Status.Free}} hidden{{end}}><span data-busy>Put on dial</span>
+<button name="a" value="{{.}}">A</button><button name="b" value="{{.}}">B</button><button name="c" value="{{.}}">C</button></form>
+<a class="button" href="/recipes/new?from={{.}}">Duplicate</a>
+<a class="button" href="/recipes/{{.}}/history">History</a>
+<form method="post" action="/recipes/{{.}}/delete" data-wait="Deleting…"><input type="hidden" name="base" value="{{$.Body.Base}}"><button class="delete">Delete</button></form>
+</section>
+{{end}}{{end}}</main>{{end}}
+{{template "bottom" .}}{{end}}

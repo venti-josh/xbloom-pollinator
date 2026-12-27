@@ -1,0 +1,67 @@
+{
+  "info": "Operation Successful",
+  "recipeVo": {
+    "adaptedModel": 1,
+    "bypassTemp": 72.0,
+    "bypassVolume": 9.0,
+    "createTimeStamp": 1000000000000,
+    "cupType": 2,
+    "cupTypeName": "Omni",
+    "dose": 12.0,
+    "grandWater": 14.0,
+    "grinderSize": 42.0,
+    "isDefault": 2,
+    "isEnableBypassWater": 2,
+    "isSetGrinderSize": 1,
+    "isShortcuts": 2,
+    "pourCount": 3,
+    "pourList": [
+      {
+        "flowRate": 3.2,
+        "isEnableVibrationAfter": 2,
+        "isEnableVibrationBefore": 2,
+        "pattern": 3,
+        "pausing": 30,
+        "recipeId": 7,
+        "tableId": 101,
+        "temperature": 88.0,
+        "theName": "First",
+        "volume": 40.0
+      },
+      {
+        "flowRate": 3.1,
+        "isEnableVibrationAfter": 1,
+        "isEnableVibrationBefore": 2,
+        "pattern": 2,
+        "pausing": 20,
+        "recipeId": 7,
+        "tableId": 102,
+        "temperature": 86.0,
+        "theName": "Second",
+        "volume": 68.0
+      },
+      {
+        "flowRate": 3.3,
+        "isEnableVibrationAfter": 2,
+        "isEnableVibrationBefore": 2,
+        "pattern": 1,
+        "pausing": 0,
+        "recipeId": 7,
+        "tableId": 103,
+        "temperature": 83.0,
+        "theName": "Third",
+        "volume": 60.0
+      }
+    ],
+    "rpm": 90,
+    "shareRecipeLink": "https://share-h5.xbloom.com/?id=MADEUPxxxxxxxxxxxxxxxx%3D%3D",
+    "subSetType": 1,
+    "tableId": 7,
+    "theColor": "#000000",
+    "theName": "Example",
+    "theSubsetId": 3
+  },
+  "relationSystemRecipeList": [],
+  "result": "success",
+  "shareMemberHead": "https://example.com/picture.jpg"
+}

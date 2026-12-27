@@ -1,0 +1,74 @@
+# xBloom Pollinator. deploy.sh installs this file as
+# /etc/systemd/system/pollinator.service and overwrites it each time: put changes
+# of your own in a drop-in, with "sudo systemctl edit pollinator".
+
+[Unit]
+Description=xBloom Pollinator
+# Only an order: the program starts without Bluetooth and without a network, and
+# keeps trying. It matters most on the way down, which goes the other way round.
+# When the Pi restarts or is switched off, all of these have to stay until the
+# program has cancelled what is loaded on the machine: its Bluetooth goes through
+# D-Bus to BlueZ, and on older releases hciuart is what connects the Pi's own
+# Bluetooth chip.
+After=dbus.service bluetooth.service hciuart.service bluetooth.target network-online.target
+# Never give up starting it again.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=pollinator
+Group=pollinator
+# BlueZ's D-Bus policy is what lets this user use Bluetooth: see README.md.
+SupplementaryGroups=bluetooth
+ExecStart=/usr/local/bin/pollinator --data /var/lib/pollinator
+Restart=always
+RestartSec=3
+# Longer than StopLimit in internal/app: at the worst it finishes writing the
+# dials, gives the last answers and then waits for Bluetooth. Usually it takes a
+# second or two.
+TimeoutStopSec=130
+
+StateDirectory=pollinator
+StateDirectoryMode=0750
+UMask=0027
+
+# Port 80, and no other right.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+
+# The Pi has 512 MB. GOMEMLIMIT makes the program tidy up early. The two limits
+# below it are for a fault, and have no effect where the kernel's memory
+# controller is off, as Raspberry Pi OS may have it.
+Environment=GOMEMLIMIT=96MiB
+MemoryHigh=160M
+MemoryMax=224M
+
+# Only its own folder can be written. Bluetooth is reached over the system D-Bus,
+# a Unix socket, so no Bluetooth device or socket is needed here.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+StandardOutput=journal
+StandardError=journal
+# It writes a line when something changes. This is for a fault that repeats.
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=200
+
+[Install]
+WantedBy=multi-user.target

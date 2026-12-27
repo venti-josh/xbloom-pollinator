@@ -1,0 +1,83 @@
+{{define "top"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>{{.Title}}</title>
+<link rel="icon" href="{{asset "icon.svg"}}" type="image/svg+xml">
+<link rel="stylesheet" href="{{asset "app.css"}}">
+<script src="{{asset "app.js"}}" defer></script>
+</head>
+<body>
+{{end}}
+
+{{define "bottom"}}{{template "bar" .}}</body>
+</html>
+{{end}}
+
+{{define "notice"}}{{with .Notice}}{{if .Text}}<div class="notice" role="alert"><p>{{tie .Text}}{{if .Link}} <a href="{{.Link}}">{{.LinkText}}</a>{{end}}</p>
+{{with .Items}}<ul class="bullets">
+{{range .}}<li>{{tie .}}</li>
+{{end}}</ul>{{end}}{{with .GetBack}}{{template "getback" .}}{{end}}</div>
+{{end}}{{end}}{{end}}
+
+{{define "getback"}}<form method="post" action="/recipes/{{.}}/restore" data-wait="Getting it back…"><button>Get it back</button></form>{{end}}
+
+{{define "back"}}<a class="back" href="/">Recipes</a>{{end}}
+
+{{define "numbers"}}<span class="numbers"><span>{{.Dose}}</span><span>{{.Water}}</span><span>{{.Grind}}</span></span>{{end}}
+
+{{/* Cancel is in the page from the start of the confirm step, for a browser
+without script. Script hides it until there is something to cancel. */}}
+{{define "cancelable"}}{{if .Asking}} data-unscripted="{{.Status.Cancel}}"{{else if not .Status.Cancel}} hidden{{end}}{{end}}
+
+{{/* With script it stays on its page: on another, something else could be where the
+button was. */}}
+{{define "cancel"}} method="post" action="/cancel" data-stay data-wait="Cancelling…" data-limit="15" data-lost="The Pi didn’t answer. If the machine is brewing, stop it at the machine. You can also tap Cancel again."{{end}}
+
+{{/* The bar with Cancel at the bottom of every page. For a moment after a cancel it
+stays as it is, without the button. On a wide screen the status card has a Cancel
+of its own instead. Script fills in what a screen reader is to say. */}}
+{{define "bar"}}<aside class="stop{{if .Card}} has-card{{end}}" aria-label="Cancel" data-show="cancel cancelled"{{if not .Status.Cancelled}}{{template "cancelable" .}}{{end}}>
+<p><strong data-bind="state">{{.Status.State}}</strong><span data-show="name"{{if not .Status.Name}} hidden{{end}}> · <span class="name" data-bind="name">{{.Status.Name}}</span></span></p>
+<form{{template "cancel"}} data-show="cancel"{{if .Status.Cancelled}} hidden{{end}}><button class="danger big"{{if .Editing}} form="recipe" formaction="/cancel" formnovalidate{{end}}>Cancel</button></form>
+</aside>
+<p id="heard" class="heard" role="status"></p>
+{{end}}
+
+{{define "status"}}<section id="status" class="status" data-tone="{{.Status.Tone}}" data-dial="{{.Status.Dial}}">
+{{with .Status}}<div class="says">
+<p class="line" data-bind="line"{{if not .Line}} hidden{{end}}>{{.Line}}</p>
+<h1 data-bind="headline" aria-live="polite">{{.Headline}}</h1>
+<p data-bind="brew" class="name"{{if not .Brew}} hidden{{end}}>{{.Brew}}</p>
+<p data-bind="outcome"{{if not .Outcome}} hidden{{end}}>{{.Outcome}}</p>
+<p data-bind="detail"{{if not .Detail}} hidden{{end}}>{{.Detail}}</p>
+<p data-bind="weights" class="tabular"{{if not .Weights}} hidden{{end}}>{{.Weights}}</p>
+<p data-bind="note"{{if not .Note}} hidden{{end}}>{{.Note}}</p>
+</div>
+<div class="lost" role="alert" hidden><h1>Can’t reach the Pi</h1><p>What the machine is doing isn’t known here. Trying again…</p></div>
+<div class="does">
+<form class="in-card"{{template "cancel"}} data-show="cancel"{{template "cancelable" $}}><button class="danger big">Cancel</button></form>
+<p class="in-card cancelled" data-show="cancelled"{{if not .Cancelled}} hidden{{end}}>Cancelled</p>
+<form method="post" action="/acquire" data-wait="Trying…" data-show="acquire"{{if not .Acquire}} hidden{{end}}>{{with $.Recipe}}<input type="hidden" name="id" value="{{.}}">{{end}}<button data-bind="acquire">{{.Acquire}}</button></form>
+<form method="post" action="/release" data-wait="Letting go…" data-show="release"{{if not .Release}} hidden{{end}}><button>Let the xBloom app connect</button></form>
+</div>{{end}}
+<noscript><p>This is how it was at {{.Now}}. Reload the page to see it now.</p></noscript>
+</section>
+{{end}}
+
+{{define "message"}}{{template "top" .}}<main class="narrow">
+<header class="bar">{{template "back"}}</header>
+{{template "notice" .}}</main>
+{{template "bottom" .}}{{end}}
+
+{{define "broken"}}{{template "top" .}}<main class="narrow">
+<header class="bar">{{template "back"}}</header>
+{{template "notice" .}}<h1>{{.Body.ID}}</h1>
+<p>This file can’t be read. Correct it in the recipe folder, or go back to an earlier version.</p>
+<p class="quiet">{{.Body.Why}}</p>
+<div class="actions"><a class="button" href="/recipes/{{.Body.ID}}/history">History</a>
+<form method="post" action="/recipes/{{.Body.ID}}/delete" data-wait="Deleting…"><input type="hidden" name="base" value="{{.Body.Base}}"><button class="delete">Delete</button></form></div>
+</main>
+{{template "bottom" .}}{{end}}

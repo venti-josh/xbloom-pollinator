@@ -1,0 +1,12 @@
+2026-12-27T03:04:05.703Z -- connected and subscribed
+2026-12-27T03:04:05.703Z -- longest write this connection takes: 244 bytes
+2026-12-27T03:04:05.703Z tx 580101a41f1400000001b900000001000000bdd1  session start
+2026-12-27T03:04:05.853Z rx 580207a41f0c000000c190b8  acknowledgement of 0x1FA4 (session start)
+2026-12-27T03:04:06.204Z tx 580101561f0c00000001c015  status handshake
+2026-12-27T03:04:06.519Z rx 5802074b1f0c000000c1fc83  code 0x1F4B (8011)
+2026-12-27T03:04:06.963Z rx 580207571f10000000c1410000009a25  state 0x41: brew complete, or Auto mode
+2026-12-27T03:04:07.024Z rx 580207499e4b000000[66 bytes hidden]  machine information: unexpected layout, data hidden
+2026-12-27T03:04:16.204Z -- water weight: 45 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:04:16.204Z -- cup weight: 48 readings, 0.0 to 50.0 g, last 0.0 g
+2026-12-27T03:04:16.204Z -- notifications: 97
+2026-12-27T03:04:16.204Z -- machine state decoded: yes; machine information decoded: no

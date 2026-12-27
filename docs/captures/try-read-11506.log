@@ -1,0 +1,20 @@
+2026-12-27T03:08:30.360Z -- connected and subscribed
+2026-12-27T03:08:30.360Z -- longest write this connection takes: 244 bytes
+2026-12-27T03:08:30.360Z tx 580101a41f1400000001b900000001000000bdd1  session start
+2026-12-27T03:08:30.750Z rx 580207a41f0c000000c190b8  acknowledgement of 0x1FA4 (session start)
+2026-12-27T03:08:30.809Z rx 580207499e4b000000[66 bytes hidden]  machine information: unexpected layout, data hidden
+2026-12-27T03:08:30.864Z tx 580101561f0c00000001c015  status handshake
+2026-12-27T03:08:31.260Z rx 580207561f1c000000c1000000000000000000000000001000410373  acknowledgement of 0x1F56 (status handshake)
+2026-12-27T03:08:31.710Z rx 580207571f10000000c11d000000b867  state 0x1D: receiving a recipe
+2026-12-27T03:08:32.672Z rx 580207571f10000000c1410000009a25  state 0x41: brew complete, or Auto mode
+2026-12-27T03:08:35.869Z -- machine state before sending: state 0x41: brew complete, or Auto mode
+2026-12-27T03:08:35.870Z -- WARNING: this computer does not give the machine's Bluetooth address, so it is not masked below; check replies for it before publishing them
+2026-12-27T03:08:35.872Z tx 580102f22c0c0000000155de  try-read code 11506
+2026-12-27T03:08:36.271Z rx 580207f22c10000000[7 bytes hidden]  code 0x2CF2 (11506), data hidden
+2026-12-27T03:08:38.874Z -- water weight: 39 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:08:38.875Z -- cup weight: 39 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:08:38.875Z -- summary: code 11506 (0x2CF2) acknowledged: yes
+2026-12-27T03:08:38.875Z -- summary: notification codes not in the baseline: 0x2CF2 (data length 4)
+2026-12-27T03:08:38.875Z -- summary: state changed: no (state 0x41: brew complete, or Auto mode)
+2026-12-27T03:08:38.875Z -- summary: reply data is hidden because the serial number was not read; --show-private shows it, in output not to be published
+2026-12-27T03:08:38.875Z -- summary: what these replies mean is not known

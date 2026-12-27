@@ -1,0 +1,22 @@
+{{define "confirm"}}{{template "top" .}}<main class="narrow confirming" data-fresh>
+<header class="bar">{{template "back"}}</header>
+{{template "status" .}}
+{{template "notice" .}}<p id="said" class="notice" role="alert" hidden></p>
+{{with .Body}}<section id="confirm" class="confirm" data-ready="{{.Ready}}" data-free="{{.Shown}}"{{if not .Shown}} hidden{{end}}>
+{{if .Shown}}<h2 class="big-name">{{.Row.Name}}</h2>
+{{if .Trouble}}<p class="notice" role="alert">{{.Trouble}} <a href="/recipes/{{.Row.ID}}">Open it</a></p>
+{{else}}<dl class="facts">
+<div><dt>Coffee</dt><dd>{{.Row.Dose}}</dd></div>
+<div><dt>Water</dt><dd>{{.Row.Water}}</dd></div>
+<div><dt>Grind</dt><dd>{{.Row.GrindSize}}</dd></div>
+</dl>
+{{if .Ground}}<p>The machine doesn’t grind for this one: put in ground coffee.</p>
+{{end}}{{if .Ready}}<form method="post" action="/brew" class="consent" data-wait="Starting…" data-limit="60" data-say="said" data-lost="The Pi didn’t answer. The brew may be running: look at the machine.">
+<input type="hidden" name="id" value="{{.Row.ID}}">
+<input type="hidden" name="token" value="{{.Token}}">
+<p class="ask" id="ask">Cup and water in place?</p>
+<button class="primary big" name="confirmed" value="yes" aria-describedby="ask">Brew</button>
+</form>
+{{end}}{{end}}{{end}}</section>
+{{end}}</main>
+{{template "bottom" .}}{{end}}
