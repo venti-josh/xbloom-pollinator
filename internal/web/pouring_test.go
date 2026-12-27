@@ -1,11 +1,14 @@
 package web
 
 import (
+	"encoding/json"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/venti-josh/xbloom-pollinator/internal/fakemachine"
 	"github.com/venti-josh/xbloom-pollinator/internal/link"
 )
 
@@ -101,5 +104,36 @@ func TestReleasedAfterALostBrew(t *testing.T) {
 		r.clock.Advance(time.Minute)
 		page := r.follow("/release", url.Values{})
 		r.wantWords(page, "The xBloom app has it", "Since", "so it may still be pouring. Stop it at the machine.")
+	})
+}
+
+// The machine takes the cancel, but only its answer to the handshake says that it
+// rests. So the bar can't say that it was cancelled, and Cancel stays.
+func TestACancelThatOnlySeemsToHaveWorked(t *testing.T) {
+	site(t, func(r *rig) {
+		r.m.Set(func(b *fakemachine.Behavior) { b.NoStateReport = true })
+		r.m.DropLink()
+		r.clock.Advance(3 * time.Second)
+		if st := r.o.Status(); !st.StateInferred {
+			t.Fatalf("status = %+v", st)
+		}
+		const text = "The machine took the cancel, but hasn’t said that it is at rest. Look at it to be sure."
+		r.wantWords(r.follow("/cancel", url.Values{}), text)
+		req := request("POST", "/cancel", url.Values{})
+		req.Header.Set("Accept", "application/json")
+		var answer struct{ Text string }
+		w := httptest.NewRecorder()
+		r.h.ServeHTTP(w, req)
+		must(t, json.Unmarshal(w.Body.Bytes(), &answer))
+		if answer.Text != text {
+			t.Errorf("answer = %q", w.Body)
+		}
+	})
+	// If the bar says it, nothing else does.
+	site(t, func(r *rig) {
+		r.post("/brew", r.consent("one"))
+		page := r.follow("/cancel", url.Values{})
+		r.wantWords(page, "Cancelled · one")
+		r.wantNoWords(page, "took the cancel")
 	})
 }

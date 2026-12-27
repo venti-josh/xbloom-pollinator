@@ -330,6 +330,10 @@ func (s *server) cancel(w http.ResponseWriter, r *http.Request) {
 		text = inWords(err.Error())
 	case writing:
 		text = "Writing to the dials was cancelled. Nothing is loaded or brewing."
+	default:
+		if v := s.look().view(); v.Cancelled == "" && s.cancelling.Load() == 0 { // the bar goes on as before
+			text = "The machine took the cancel, but hasn’t said that it is at rest. Look at it to be sure."
+		}
 	}
 	switch {
 	case r.PostForm.Has("dose"): // from the editor, without script
@@ -339,7 +343,7 @@ func (s *server) cancel(w http.ResponseWriter, r *http.Request) {
 		}
 		e.Message = notice{Text: text + " What you typed is still here, and not saved."}
 		s.open(w, r, e)
-	case text == "", err == nil && r.Header.Get("Accept") == "application/json": // the bar says it
+	case text == "", err == nil && writing && r.Header.Get("Accept") == "application/json": // the bar says it
 		send(w, r, "/")
 	default:
 		if v := s.look().view(); v.Detail == text || v.Outcome == text {
