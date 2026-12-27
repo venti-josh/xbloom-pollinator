@@ -1,0 +1,261 @@
+package probe
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"xbloom/internal/protocol"
+)
+
+var errLinkLost = errors.New("link lost")
+
+// open connects and runs the handshake.
+func (s *session) open(ctx context.Context) error {
+	if err := s.connect(ctx); err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	end, err := s.handshake(ctx)
+	if err == nil && end == closed {
+		err = errLinkLost
+	}
+	return err
+}
+
+func (s *session) status(ctx context.Context, d time.Duration) int {
+	defer s.disconnect()
+	if err := s.open(ctx); err != nil {
+		s.logf("%v", err)
+		return 1
+	}
+	end := s.listen(ctx, d, nil)
+	s.flush()
+	switch {
+	case end == closed:
+		s.logf("%v", errLinkLost)
+	case s.notifications == 0:
+		s.logf("the machine sent nothing")
+	default:
+		s.logf("notifications: %d", s.notifications)
+		return 0
+	}
+	return 1
+}
+
+// The example recipe of docs/protocol.md: 15 g, grind 60, four spiral pours.
+var (
+	exampleDose   = []byte{0x01, 0, 0, 0, 0, 0, 0, 0, 0, 15, 0, 0, 0}
+	exampleValues = []byte{0x01, 0, 0, 0xDC, 0x42, 0, 0, 0xB4, 0x42} // 110.0, 90.0
+	exampleRecipe = []byte{
+		0x01, 0x20,
+		50, 92, 2, 2, 0xD3, 0, 120, 30,
+		70, 91, 2, 0, 0xFB, 0, 0, 30,
+		65, 90, 2, 0, 0xFB, 0, 0, 30,
+		55, 90, 2, 0, 0xFB, 0, 0, 30,
+		60, 160,
+	}
+)
+
+func command(cmd uint16, payload []byte) []byte {
+	return protocol.Encode(protocol.Frame{Type: protocol.TypeCommand, Cmd: cmd, Payload: payload})
+}
+
+// loadExample arms the machine with the example recipe. It never starts a brew.
+func (s *session) loadExample(ctx context.Context) int {
+	defer s.disconnect()
+	steps := []struct {
+		frame []byte
+		pause time.Duration
+	}{
+		{protocol.SessionStart(), s.pace.sessionStart},
+		{protocol.StatusQuery(), s.pace.handshake},
+		{command(0x1FA6, exampleDose), s.pace.dose},
+		{command(0x1FA8, exampleValues), s.pace.cup},
+		{command(0x1F41, exampleRecipe), 0},
+	}
+	notArmed := func(why string) int {
+		s.flush()
+		s.logf("ARMED STATE NOT SEEN: %s", why)
+		s.logf("to be sure the machine is left disarmed, run `probe cancel`")
+		return 1
+	}
+	if err := s.connect(ctx); err != nil {
+		return notArmed("connect: " + err.Error())
+	}
+	for i, step := range steps {
+		if i == len(steps)-1 {
+			// Only a state sent after the recipe says anything about it.
+			s.drain()
+			s.sawState = false
+		}
+		if err := s.send(ctx, step.frame); err != nil {
+			return notArmed(err.Error())
+		}
+		if step.pause > 0 && s.listen(ctx, step.pause, nil) == closed {
+			return notArmed(errLinkLost.Error())
+		}
+		if ctx.Err() != nil {
+			return notArmed("interrupted")
+		}
+	}
+	var answer byte // the state that settled it
+	end := s.listen(ctx, s.pace.arm, func(f protocol.Frame) bool {
+		state, ok := stateOf(f)
+		if !ok || answer != 0 || state != 0x1F && state != 0x0C && state != 0x0F {
+			return false
+		}
+		answer = state
+		return true
+	})
+	var acked []string
+	for _, cmd := range []uint16{0x1FA4, 0x1F56, 0x1FA6, 0x1FA8, 0x1F41} {
+		if s.acked[cmd] {
+			acked = append(acked, fmt.Sprintf("0x%04X", cmd))
+		}
+	}
+	s.logf("acknowledged: %s", orNone(acked))
+	switch {
+	case answer == 0x1F:
+		s.flush()
+		s.logf("ARMED: the machine reported state 0x1F. Nothing was started.")
+		s.logf("do not approve it on the machine unless you want to brew; `probe cancel` disarms it")
+		return 0
+	case end == matched:
+		return notArmed(stateText(answer))
+	case end == closed:
+		return notArmed(errLinkLost.Error())
+	case ctx.Err() != nil:
+		return notArmed("interrupted")
+	}
+	last := "none"
+	if s.sawState {
+		last = stateText(s.state)
+	}
+	return notArmed(fmt.Sprintf("no armed state within %s (last state after the recipe: %s)", s.pace.arm, last))
+}
+
+func orNone(s []string) string {
+	if len(s) == 0 {
+		return "none"
+	}
+	return strings.Join(s, ", ")
+}
+
+// Cancelling has failed if the machine still reports one of these.
+var loadedStates = []byte{0x10, 0x1D, 0x1E, 0x1F, 0x22, 0x23, 0x3B}
+
+func (s *session) cancel(ctx context.Context) int {
+	defer s.disconnect()
+	err := s.open(ctx)
+	if err == nil {
+		// The handshake wait lets a fresh connection settle.
+		if s.listen(ctx, s.pace.handshake, nil) == closed {
+			err = errLinkLost
+		} else {
+			err = s.send(ctx, command(0x9E47, []byte{0x01}))
+		}
+	}
+	if err != nil {
+		s.logf("cancel not sent: %v", err)
+		return 1
+	}
+	end := s.listen(ctx, s.pace.afterCancel, nil)
+	s.flush()
+	switch {
+	case end == closed:
+		s.logf("link lost after cancel was sent; check the machine")
+	case s.notifications == 0:
+		s.logf("cancel was sent but the machine sent nothing back; check the machine")
+	case !s.sawState:
+		s.logf("cancel was sent; the machine reported no state, so check the machine")
+		return 0
+	case slices.Contains(loadedStates, s.state):
+		s.logf("cancel was sent but the last state is still %s", stateText(s.state))
+	default:
+		s.logf("cancel was sent; last state reported: %s", stateText(s.state))
+		return 0
+	}
+	return 1
+}
+
+// hold stays connected for d, reconnecting after each drop.
+func (s *session) hold(ctx context.Context, d time.Duration) int {
+	ctx, stop := context.WithTimeout(ctx, d)
+	defer stop()
+	defer s.disconnect()
+
+	start := time.Now()
+	var (
+		reconnects []time.Duration
+		drops      int
+		connected  bool
+		ever       bool
+		lostAt     time.Time
+		backoff    = s.pace.retry
+	)
+	wait := func() {
+		select {
+		case <-time.After(backoff):
+		case <-ctx.Done():
+		}
+		backoff = min(2*backoff, s.pace.retryMax)
+	}
+	for ctx.Err() == nil {
+		if err := s.connect(ctx); err != nil {
+			if ctx.Err() == nil {
+				s.logf("connect failed: %v", err)
+				wait()
+			}
+			continue
+		}
+		connected, ever = true, true
+		if !lostAt.IsZero() {
+			took := time.Since(lostAt).Round(time.Millisecond)
+			reconnects = append(reconnects, took)
+			lostAt = time.Time{}
+			s.logf("reconnected after %s", took)
+		}
+		end, err := s.handshake(ctx)
+		if err == nil && end != closed {
+			backoff = s.pace.retry
+			end = s.listen(ctx, -1, nil)
+		}
+		s.flush()
+		if ctx.Err() != nil {
+			break
+		}
+		if err != nil {
+			s.logf("%v", err)
+		}
+		drops++
+		connected, lostAt = false, time.Now()
+		s.logf("link lost")
+		s.disconnect()
+		if err != nil {
+			wait()
+		}
+	}
+
+	s.flush()
+	s.logf("summary: ran %s; notifications: %d; drops: %d", time.Since(start).Round(time.Millisecond), s.notifications, drops)
+	if len(reconnects) > 0 {
+		var took []string
+		for _, r := range reconnects {
+			took = append(took, r.String())
+		}
+		s.logf("reconnect times: %s (longest %s)", strings.Join(took, ", "), slices.Max(reconnects))
+	}
+	s.logf("notification packets lost to a full buffer: %d", s.dropped())
+	switch {
+	case !ever:
+		s.logf("never connected")
+	case !connected:
+		s.logf("the link was not reconnected by the end")
+	default:
+		return 0
+	}
+	return 1
+}
