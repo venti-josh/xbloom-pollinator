@@ -325,6 +325,20 @@ func TestYAMLRoundTrip(t *testing.T) {
 	}
 }
 
+// A name or notes may be a word that is also a key of the file.
+func TestYAMLRoundTripOfKeyWords(t *testing.T) {
+	for _, word := range []string{"name", "notes", "pours", "pattern"} {
+		r := example()
+		for _, notes := range []string{word, "bright"} {
+			r.Name, r.Notes = word, notes
+			got, err := Parse(r.YAML())
+			if err != nil || !reflect.DeepEqual(got, r) {
+				t.Errorf("name %q, notes %q came back as %+v (%v)\n%s", word, notes, got, err, r.YAML())
+			}
+		}
+	}
+}
+
 func TestYAMLKeys(t *testing.T) {
 	r := example()
 	r.ID, r.Notes, r.Ratio = "not-written", "sweet", 16

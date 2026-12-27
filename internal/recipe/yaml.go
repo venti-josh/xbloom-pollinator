@@ -222,9 +222,13 @@ func must(err error) {
 	}
 }
 
-// value returns the value of key in a mapping that has it.
+// value returns the value of key in a mapping that has it. Content holds keys
+// and values in turn, and a value may read like a key.
 func value(mapping *yaml.Node, key string) *yaml.Node {
-	i := slices.IndexFunc(mapping.Content, func(n *yaml.Node) bool { return n.Value == key })
+	i := 0
+	for mapping.Content[i].Value != key {
+		i += 2
+	}
 	return mapping.Content[i+1]
 }
 
