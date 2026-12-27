@@ -32,14 +32,18 @@
 without script. Script hides it until there is something to cancel. */}}
 {{define "cancelable"}}{{if .Asking}} data-unscripted="{{.Status.Cancel}}"{{else if not .Status.Cancel}} hidden{{end}}{{end}}
 
-{{define "cancel"}} method="post" action="/cancel" data-wait="Cancelling…" data-limit="15" data-lost="The Pi didn’t answer. If the machine is brewing, stop it at the machine. You can also tap Cancel again."{{end}}
+{{/* With script it stays on its page: on another, something else could be where the
+button was. */}}
+{{define "cancel"}} method="post" action="/cancel" data-stay data-wait="Cancelling…" data-limit="15" data-lost="The Pi didn’t answer. If the machine is brewing, stop it at the machine. You can also tap Cancel again."{{end}}
 
-{{/* The bar with Cancel at the bottom of every page. On a wide screen the status
-card has a Cancel of its own instead. */}}
-{{define "bar"}}<aside class="stop{{if .Card}} has-card{{end}}" aria-label="Cancel" data-show="cancel"{{template "cancelable" .}}>
-<p><strong data-bind="headline">{{.Status.Headline}}</strong> <span class="name" data-bind="name"{{if not .Status.Name}} hidden{{end}}>{{.Status.Name}}</span></p>
-<form{{template "cancel"}}{{if not .Card}} data-stay{{end}}><button class="danger big"{{if .Editing}} form="recipe" formaction="/cancel" formnovalidate{{end}}>Cancel</button></form>
+{{/* The bar with Cancel at the bottom of every page. For a moment after a cancel it
+stays as it is, without the button. On a wide screen the status card has a Cancel
+of its own instead. Script fills in what a screen reader is to say. */}}
+{{define "bar"}}<aside class="stop{{if .Card}} has-card{{end}}" aria-label="Cancel" data-show="cancel cancelled"{{if not .Status.Cancelled}}{{template "cancelable" .}}{{end}}>
+<p><strong data-bind="state">{{.Status.State}}</strong><span data-show="name"{{if not .Status.Name}} hidden{{end}}> · <span class="name" data-bind="name">{{.Status.Name}}</span></span></p>
+<form{{template "cancel"}} data-show="cancel"{{if .Status.Cancelled}} hidden{{end}}><button class="danger big"{{if .Editing}} form="recipe" formaction="/cancel" formnovalidate{{end}}>Cancel</button></form>
 </aside>
+<p id="heard" class="heard" role="status"></p>
 {{end}}
 
 {{define "status"}}<section id="status" class="status" data-tone="{{.Status.Tone}}" data-dial="{{.Status.Dial}}">
@@ -55,6 +59,7 @@ card has a Cancel of its own instead. */}}
 <div class="lost" role="alert" hidden><h1>Can’t reach the Pi</h1><p>What the machine is doing isn’t known here. Trying again…</p></div>
 <div class="does">
 <form class="in-card"{{template "cancel"}} data-show="cancel"{{template "cancelable" $}}><button class="danger big">Cancel</button></form>
+<p class="in-card cancelled" data-bind="cancelled"{{if not .Cancelled}} hidden{{end}}>{{.Cancelled}}</p>
 <form method="post" action="/acquire" data-wait="Trying…" data-show="acquire"{{if not .Acquire}} hidden{{end}}>{{with $.Recipe}}<input type="hidden" name="id" value="{{.}}">{{end}}<button data-bind="acquire">{{.Acquire}}</button></form>
 <form method="post" action="/release" data-wait="Letting go…" data-show="release"{{if not .Release}} hidden{{end}}><button>Let the xBloom app connect</button></form>
 </div>{{end}}

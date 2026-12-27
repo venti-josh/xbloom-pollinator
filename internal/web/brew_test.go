@@ -165,8 +165,8 @@ func TestCancelWhateverIsLoaded(t *testing.T) {
 		r.wantWords(r.get("/"), "A recipe is loaded", "Cancel")
 		r.wantNoWords(r.get("/"), appButton) // the core would refuse
 		page := r.follow("/cancel", url.Values{})
-		r.wantWords(page, "Nothing is loaded or brewing")
-		r.wantNoWords(page, "Cancel")
+		r.wantWords(page, "Cancelled")
+		r.wantCancel(page, false)
 	})
 }
 

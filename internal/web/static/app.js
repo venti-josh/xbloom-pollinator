@@ -27,10 +27,15 @@ if (here.searchParams.has('n')) {
 const card = $('#status');
 let stream, retry, silence;
 let last = {}; // what the Pi said last
+let over; // when to stop saying that a brew was cancelled, should the Pi fall silent
+let heard; // called with the next status
 let sent; // the status of a brew that was sent and is not answered
 
 function show(status) {
   last = status;
+  heard?.();
+  clearTimeout(over);
+  if (status.cancelled) over = setTimeout(() => { last = {...last, cancelled: ''}; paint(); }, 7000);
   clearTimeout(silence);
   silence = setTimeout(lost, 25000); // the Pi speaks every 10 s
   if (card) {
@@ -47,7 +52,7 @@ function show(status) {
 // paint puts the status on the page. What was said before the Pi knew of a brew
 // does not take its Cancel away.
 function paint() {
-  const status = sent && !last.cancel ? {...last, ...sent} : last;
+  const status = sent && !last.cancel && !last.cancelled ? {...last, ...sent} : last;
   if (card) card.dataset.tone = status.tone;
   for (const el of all('[data-bind]')) {
     const text = status[el.dataset.bind] || '';
@@ -55,7 +60,9 @@ function paint() {
     if (el.textContent !== text) el.textContent = text;
     if (el.tagName !== 'BUTTON') el.hidden = !text;
   }
-  for (const el of all('[data-show]')) el.hidden = !status[el.dataset.show];
+  for (const el of all('[data-show]')) el.hidden = !el.dataset.show.split(' ').some(name => status[name]);
+  const word = status.cancelled || '';
+  if ($('#heard').textContent !== word) $('#heard').textContent = word;
   if (!status.cancel) for (const el of all('[action="/cancel"] .failed')) el.remove();
   pose(status);
 }
@@ -86,7 +93,8 @@ function lost() {
     card.classList.add('is-lost');
     $('.lost', card).hidden = false;
   }
-  for (const el of all('.stop [data-bind=headline]')) el.textContent = 'Can’t reach the Pi';
+  for (const el of all('.stop [data-bind=state]')) el.textContent = 'Can’t reach the Pi';
+  for (const el of all('.stop [data-show=name]')) el.hidden = true;
   listen(3000);
 }
 
@@ -104,6 +112,13 @@ function hush() {
   clearTimeout(retry);
   clearTimeout(silence);
   if (stream) stream.close();
+}
+
+// fresh has the Pi say at once how things stand, and waits for that.
+function fresh() {
+  const told = new Promise(done => { heard = done; setTimeout(done, 5000); });
+  listen();
+  return told;
 }
 
 // ask is for a stream that was refused, because too many are open, or broke.
@@ -212,13 +227,13 @@ document.addEventListener('submit', async e => {
   };
   wait(true);
   say(form, '');
-  if (!stay) latest = form;
+  if (!stay || sent) latest = form; // a Cancel after a brew was sent keeps this page
   if (brew) {
     // Cancel is there now, not when the Pi has said so.
     const name = $('.big-name')?.textContent || '';
     sent = {
-      tone: 'busy', headline: 'Starting the brew', detail: 'This can take up to 40 seconds.', brew: name, name,
-      outcome: '', weights: '', note: '', cancel: true, ready: false, free: false, release: false, acquire: '',
+      tone: 'busy', headline: 'Starting the brew', state: 'Starting the brew', detail: 'This can take up to 40 seconds.', brew: name, name,
+      outcome: '', weights: '', note: '', cancelled: '', cancel: true, ready: false, free: false, release: false, acquire: '',
     };
     paint();
     scrollTo({top: 0});
@@ -228,13 +243,22 @@ document.addEventListener('submit', async e => {
   try {
     const {location: to, text: said, refused} = await post(form, body);
     if (to && !stay) {
-      if (latest !== form) return; // Cancel came after it, and goes where it goes
+      if (latest !== form) { // Cancel came after it
+        sent = undefined;
+        listen();
+        return;
+      }
       if (form === recipe) clean = true;
       if (!clean) wait(false); // he may want to stay with what he typed
       location.assign(to);
       return;
     }
     failure = refused || said || '';
+    if (stay) {
+      // What takes Cancel's place comes with the status. Until then it stays off.
+      await fresh();
+      if (card && all('.says p:not([hidden])', card).some(p => p.textContent === failure)) failure = '';
+    }
   } catch {
     failure = form.dataset.lost || 'The Pi didn’t answer. Reload the page to see where things stand.';
   }

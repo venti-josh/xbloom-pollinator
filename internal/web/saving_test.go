@@ -1,8 +1,10 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -10,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/venti-josh/xbloom-pollinator/internal/library"
@@ -261,5 +264,81 @@ func TestNumbers(t *testing.T) {
 	at := time.Date(2026, 5, 4, 14, 2, 0, 0, time.Local)
 	if today, later := clock(at, at.Add(time.Hour)), clock(at, at.Add(24*time.Hour)); today != "14:02" || later != "4 May, 14:02" {
 		t.Errorf("clock = %q and %q", today, later)
+	}
+}
+
+func TestBinSurvivesAPanic(t *testing.T) {
+	var b bin
+	if list := b.look(func() ([]library.Deletion, error) { panic("a broken history") }); list != nil {
+		t.Errorf("list = %v", list)
+	}
+	if list := b.look(func() ([]library.Deletion, error) { return []library.Deletion{{ID: "one"}}, nil }); len(list) != 1 {
+		t.Errorf("list = %v", list)
+	}
+}
+
+// Where the time ran out, the page says so and does not compare.
+func TestHistoryThatIsNotReadYet(t *testing.T) {
+	var s *server
+	site(t, func(r *rig) {
+		for _, dose := range []string{"16", "17"} {
+			form := r.opened("one")
+			form.Set("dose", dose)
+			r.post("/recipes/one", form)
+		}
+		gone, cancel := context.WithCancel(context.Background())
+		cancel()
+		r.h.ServeHTTP(httptest.NewRecorder(), request("GET", "/recipes/one/history", nil).WithContext(gone))
+		if n := len(s.past.read); n != 0 {
+			r.Errorf("%d versions were read for nobody", n)
+		}
+
+		notYet := "Older versions aren’t read yet. Reload the page to go on."
+		page := r.get("/recipes/one/history") // each visit reads one
+		r.wantWords(page, "17 g, 240 ml, grind 60", "not compared yet", notYet)
+		r.wantNoWords(page, "16 g")
+		page = r.get("/recipes/one/history")
+		r.wantWords(page, "17 g", "16 g", "not compared yet", notYet)
+		if !strings.Contains(page, "<b>17 g</b>") {
+			r.Error("what is read is not compared")
+		}
+		page = r.get("/recipes/one/history")
+		r.wantWords(page, "15 g")
+		r.wantNoWords(page, "not compared yet", notYet)
+	}, func(made *server) { s, made.historyTime = made, 0 })
+}
+
+// The water a brew takes is only known of one that this page has started.
+func TestWaterOfABrew(t *testing.T) {
+	for name, started := range map[string]bool{"from the page": true, "by an agent": false} {
+		t.Run(name, func(t *testing.T) {
+			site(t, func(r *rig) {
+				if started {
+					r.post("/brew", r.consent("one"))
+				} else {
+					settings := r.svc.Settings()
+					settings.AgentStartEnabled = true
+					must(r.T, r.svc.SetSettings(settings))
+					token, err := r.svc.BrewToken("one")
+					must(r.T, err)
+					done := make(chan struct{})
+					go func() {
+						defer close(done)
+						if err := r.svc.Brew(context.Background(), "one", token, true, "agent:helper"); err != nil {
+							t.Error(err)
+						}
+					}()
+					r.until(done)
+				}
+				form := r.opened("one") // edited before anybody looks
+				form.Set("pours[1].volume", "150")
+				r.post("/recipes/one", form)
+				r.m.Weigh(42, 11)
+				synctest.Wait()
+				if v := r.view(); !strings.HasPrefix(v.Weights, "Water ") || strings.Contains(v.Weights, " of 240 g") != started || strings.Contains(v.Weights, " of 200 g") {
+					r.Errorf("weights = %q", v.Weights)
+				}
+			})
+		})
 	}
 }

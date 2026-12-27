@@ -76,11 +76,11 @@ type server struct {
 
 	streams chan struct{} // a place for each
 	setting sync.Mutex    // from reading the settings to changing them
-	water   struct {
-		sync.Mutex
-		brew time.Time // when it was started
-		ml   int
-	}
+	water   waterMemo
+
+	// historyTime is how long the history page reads old versions for.
+	historyTime time.Duration
+	lastCancel  lastCancel
 
 	// Calls to the core that have not returned.
 	starting, writing, cancelling atomic.Int32
@@ -109,7 +109,7 @@ func ImportClient(c *http.Client) Option { return func(s *server) { s.client = c
 
 // New returns the page and its JSON, already behind Guard.
 func New(svc *core.Service, lib *library.Library, owner *link.Owner, options ...Option) http.Handler {
-	s := &server{svc: svc, lib: lib, owner: owner, now: time.Now, until: context.Background(), streams: make(chan struct{}, maxStreams)}
+	s := &server{svc: svc, lib: lib, owner: owner, now: time.Now, until: context.Background(), streams: make(chan struct{}, maxStreams), historyTime: historyTime}
 	for _, o := range options {
 		o(s)
 	}

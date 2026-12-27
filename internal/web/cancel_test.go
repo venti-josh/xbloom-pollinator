@@ -1,6 +1,8 @@
 package web
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
@@ -67,13 +69,22 @@ func TestSilentMachineMayBeLoaded(t *testing.T) {
 					r.wantNoWords(page, "Ready to brew", appButton)
 				}
 				page := r.get("/")
-				r.wantWords(page, "stop it at the machine")
+				r.wantWords(page, map[string]string{
+					"the brew failed":              "It could still start. Cancel it, or stop it at the machine.",
+					"the cancel was not confirmed": "The machine didn’t confirm the cancel, so it could still brew. Cancel again, or stop it at the machine.",
+				}[name])
+				r.wantNoWords(page, "did not confirm", "Cancelled")
+				if n := strings.Count(words(page), "stop it"); n != 1 {
+					r.Errorf("it is said %d times: %s", n, words(page))
+				}
 				r.wantNoBrew(page)
 				r.wantNoBrew(r.get("/recipes/one"))
 				r.mute(false)
 				page = r.follow("/cancel", url.Values{})
-				r.wantWords(page, "Ready to brew", appButton)
+				r.wantWords(page, "Cancelled · one")
 				r.wantCancel(page, false)
+				r.clock.Advance(afterCancel)
+				r.wantWords(r.get("/"), "Ready to brew", appButton)
 			})
 		})
 	}
@@ -146,19 +157,19 @@ func TestCancelFromTheEditorKeepsWhatWasTyped(t *testing.T) {
 			r.Error("Cancel does not send what was typed along")
 		}
 		page := r.follow("/cancel", form)
-		r.wantWords(page, "cancelled", "half a thought", "Pour 2")
+		r.wantWords(page, "Cancelled. What you typed is still here, and not saved.", "half a thought", "Pour 2")
 		r.wantCancel(page, false)
 		if r.recipe("one").Notes != "" {
 			r.Error("it was saved")
 		}
 
-		// Script stays where it is, and is told what there is to say.
+		// Script stays where it is, and the bar says it.
 		r.setState(0x1F)
 		q := request("POST", "/cancel", url.Values{})
 		q.Header.Set("Accept", "application/json")
 		a := r.begin(q)
 		r.until(a.done)
-		if !strings.Contains(a.Body.String(), `"text":"Nothing is loaded or brewing now."`) {
+		if a.Body.String() != `{"location":"/"}`+"\n" {
 			r.Errorf("answer = %s", a.Body)
 		}
 	})
@@ -238,5 +249,110 @@ func TestStatusIsOnRefusedRequestsToo(t *testing.T) {
 			r.Errorf("answer = %d", a.Code)
 		}
 		r.wantCancel(a.Body.String(), true)
+	})
+}
+
+// offered is what can be tapped to begin something, in place of Cancel.
+var offered = regexp.MustCompile(`/brew"|action="/(dial|release)"`)
+
+// For some seconds the bar stays where Cancel was, and nothing takes its place.
+func TestCancelledIsSaid(t *testing.T) {
+	site(t, func(r *rig) {
+		r.addUnreadable()
+		r.putOnDial("one", "two", "three")
+		r.change("two", 14) // so that its dial has Update
+		r.post("/brew", r.consent("one"))
+		r.clock.Advance(3 * time.Second)
+		r.wantNoWords(r.get("/"), "Cancelled")
+		cancel := r.begin(request("POST", "/cancel", url.Values{}))
+		if to := r.wait(cancel); to != "/" {
+			r.Errorf("sent to %s", to)
+		}
+		if st := r.o.Status(); !harmless(st.Machine.State) {
+			r.Fatalf("machine = %+v", st.Machine)
+		}
+		r.clock.Advance(afterCancel - time.Second)
+		for path := range everyPage {
+			page := r.page(path)
+			r.wantWords(page, "Cancelled · one")
+			r.wantCancel(page, false)
+			if at := offered.FindString(seen(page)); at != "" {
+				r.Errorf("%s offers %s", path, at)
+			}
+		}
+		r.clock.Advance(time.Second)
+		for path := range everyPage {
+			r.wantNoWords(r.page(path), "Cancelled")
+		}
+		if n := len(offered.FindAllString(seen(r.get("/")), -1)); n < 5 {
+			r.Errorf("only %d things are offered again", n)
+		}
+	})
+}
+
+// A brew that begins in these seconds has its Cancel at once, also if it ends in
+// them.
+func TestCancelledNeverCoversABrew(t *testing.T) {
+	site(t, func(r *rig) {
+		r.post("/brew", r.consent("one"))
+		r.post("/cancel", url.Values{})
+		token, err := r.svc.BrewToken("two") // as an agent asks for one
+		must(r.T, err)
+		brewed := make(chan struct{})
+		go func() {
+			defer close(brewed)
+			if err := r.svc.Brew(context.Background(), "two", token, true, "owner"); err != nil {
+				t.Error(err)
+			}
+		}()
+		r.until(brewed)
+		if v := r.view(); !v.Cancel || v.Cancelled != "" || v.Name != "two" {
+			r.Errorf("status = %+v", v)
+		}
+		r.setState(0x24)
+		if v := r.view(); v.Cancelled != "" {
+			r.Errorf("after the next brew: %+v", v)
+		}
+	})
+	site(t, func(r *rig) {
+		r.setState(0x1F) // started at the machine
+		r.post("/cancel", url.Values{})
+		if v := r.view(); v.Cancelled != "Cancelled" {
+			r.Errorf("status = %+v", v)
+		}
+		r.setState(0x1F)
+		if v := r.view(); !v.Cancel || v.Cancelled != "" {
+			r.Errorf("status = %+v", v)
+		}
+	})
+}
+
+// view is the status as the page has it now.
+func (r *rig) view() Status {
+	r.Helper()
+	var v Status
+	must(r.T, json.Unmarshal([]byte(r.get("/api/status")), &v))
+	return v
+}
+
+// The dials cannot be written while something is loaded or brewing.
+func TestDialsAreOfferedWithBrew(t *testing.T) {
+	site(t, func(r *rig) {
+		r.putOnDial("one", "two", "three")
+		r.change("two", 14)
+		if n := strings.Count(seen(r.get("/")), `action="/dial"`); n != 2 {
+			r.Errorf("at rest there are %d forms for the dials, want Update and Change the dials", n)
+		}
+		if !strings.Contains(seen(r.get("/recipes/one")), `action="/dial"`) {
+			r.Error("the editor does not offer the dials at rest")
+		}
+		r.post("/brew", r.consent("one"))
+		for _, path := range []string{"/", "/recipes/one"} {
+			page := r.get(path)
+			r.wantNoWords(page, "Put on dial", "Change the dials", "Update")
+			if strings.Contains(seen(page), `action="/dial"`) {
+				r.Errorf("%s offers the dials during a brew", path)
+			}
+		}
 	})
 }

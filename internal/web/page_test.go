@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"errors"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -419,22 +420,26 @@ const shareLink = "https://share-h5.xbloom.com/?id=MADEUP"
 func TestImport(t *testing.T) {
 	site(t, func(r *rig) {
 		page := r.follow("/import", url.Values{"link": {shareLink}})
-		boiling := "Pour 1 is set to boiling"
-		r.wantWords(page, "Not saved yet. Check these first", "bypass water at 72 °C", "Dose must be a whole number", "Temperature must be from")
+		about := "say whether to agitate before pour 1"
+		lasting := "xBloom's version adds 9 ml of bypass water at 72 °C, not included here.\nxBloom's version uses boiling water for pour 1, which can't be set here."
+		r.wantWords(page, "Not saved yet. Check these first", "The notes say what differs from xBloom’s version.", "Dose must be a whole number", "Temperature must be from")
 		if !strings.Contains(page, `value="25"`) || !strings.Contains(page, `action="/recipes"`) {
 			r.Error("the editor is not filled in")
 		}
-		if at := strings.Index(page, boiling); at < strings.Index(page, "<legend>Pour 1") || at > strings.Index(page, "<legend>Pour 2") || strings.Count(page, boiling) != 1 {
+		if at := strings.Index(page, about); at < strings.Index(page, "<legend>Pour 1") || at > strings.Index(page, "<legend>Pour 2") || strings.Count(page, about) != 1 {
 			r.Error("what is about the first pour is not inside it, once")
 		}
 		notes := func(page string) string {
 			_, rest, _ := strings.Cut(page, `<textarea id="notes"`)
 			text, _, _ := strings.Cut(rest[strings.Index(rest, ">")+1:], "</textarea>")
-			return strings.TrimSpace(text)
+			return strings.TrimSpace(html.UnescapeString(text))
 		}
 		// Only what makes the coffee differ for good is worth keeping.
-		if got := notes(page); !strings.HasPrefix(got, "xBloom also adds 9 ml of bypass water") || strings.Contains(got, "\n") {
+		if got := notes(page); got != lasting {
 			r.Errorf("notes = %q", got)
+		}
+		if strings.Count(page, "bypass") != 1 || strings.Count(page, "boiling") != 1 {
+			r.Error("what is in the notes is said elsewhere too")
 		}
 		if r.count() != 4 {
 			r.Error("it was saved")
@@ -446,13 +451,20 @@ func TestImport(t *testing.T) {
 		form.Set("imported", importedField.FindStringSubmatch(page)[1])
 		form.Set("pours[1].from", "1")
 		page = r.follow("/recipes", form)
-		r.wantWords(page, "Nothing was saved", "bypass water")
-		if strings.Index(page, boiling) < strings.Index(page, "<legend>Pour 2") {
+		r.wantWords(page, "Nothing was saved")
+		r.wantNoWords(page, "are gone")
+		if strings.Index(page, about) < strings.Index(page, "<legend>Pour 2") {
 			r.Error("the warning did not go with its pour")
 		}
+
+		// After a restart they are gone, which he has to know.
+		form.Set("imported", "from before the restart")
+		page = r.follow("/recipes", form)
+		r.wantWords(page, "Nothing was saved", "The warnings from the import are gone. Import the recipe again to see them.", "Bring one in from xBloom")
 	}, shared(t, func(vo map[string]any) {
 		vo["dose"], vo["isEnableBypassWater"] = 25.0, 1.0
 		vo["pourList"].([]any)[0].(map[string]any)["temperature"] = 98.0
+		delete(vo["pourList"].([]any)[0].(map[string]any), "isEnableVibrationBefore")
 	}))
 }
 
@@ -555,5 +567,27 @@ func TestUnsavedEditorOffersNoBrew(t *testing.T) {
 		if !strings.Contains(r.get("/recipes/one"), "/recipes/one/brew") || strings.Contains(r.follow("/recipes/one", form), "/recipes/one/brew") {
 			r.Error("Brew is there beside a draft, or never")
 		}
+	})
+}
+
+// A deleted recipe that is on a dial has its button there, and only there.
+func TestDeletedRecipeOnADial(t *testing.T) {
+	site(t, func(r *rig) {
+		r.putOnDial("one", "two", "three")
+		back := regexp.MustCompile(`action="/recipes/\w+/restore"`)
+		for id, want := range map[string]int{"one": 1, "four": 2} { // four: in the notice, and in the list
+			page := r.follow("/recipes/"+id+"/delete", url.Values{"base": {r.opened(id).Get("base")}})
+			r.wantWords(page, id+" is deleted.")
+			if got := strings.Count(page, `action="/recipes/`+id+`/restore"`); got != want || !back.MatchString(page) {
+				r.Errorf("%s can be brought back in %d places, want %d", id, got, want)
+			}
+		}
+	})
+}
+
+func TestReleaseTimeWords(t *testing.T) {
+	site(t, func(r *rig) {
+		r.wantWords(r.get("/"), "Take the machine back after", "2 hours", "never")
+		r.wantNoWords(r.get("/"), "No limit", "Give the xBloom app")
 	})
 }

@@ -5,7 +5,7 @@
 {{with .Body}}{{if not (and .NoneKnown (not .Recipes))}}<section id="dial">
 <h2>On the dials</h2>
 {{if .Stale}}<div class="notice"><p>The dials may have changed since the Pi last wrote them.</p>
-{{if .AllKnown}}<form method="post" action="/dial" data-wait="Writing…" data-limit="60"><button>Write all three again</button></form>{{end}}</div>
+{{if .AllKnown}}<form method="post" action="/dial" data-wait="Writing…" data-limit="60" data-show="free"{{if not $.Status.Free}} hidden{{end}}><button>Write all three again</button></form>{{end}}</div>
 {{end}}<div class="rows">{{if .NoneKnown}}<p class="unknown">What’s on A, B and C isn’t known</p>
 {{else}}<ul>
 {{range .Slots}}<li>
@@ -13,12 +13,12 @@
 {{if .Known}}<div class="what">{{if .Deleted}}<span class="name">{{.Row.Name}}</span>{{else}}<a class="name" href="/recipes/{{.Row.ID}}">{{.Row.Name}}</a>{{end}}
 {{template "numbers" .Row}}{{with .Note}}<span class="quiet">{{.}}</span>{{end}}</div>
 {{if .Brew}}<a class="button brew" href="/recipes/{{.Row.ID}}/brew" aria-label="Brew {{.Row.Name}}" data-show="free"{{if not $.Status.Free}} hidden{{end}}>Brew</a>
-{{else if .Update}}<form method="post" action="/dial" data-wait="Writing…" data-limit="60"><button name="{{.Field}}" value="{{.Row.ID}}">Update</button></form>
+{{else if .Update}}<form method="post" action="/dial" data-wait="Writing…" data-limit="60" data-show="free"{{if not $.Status.Free}} hidden{{end}}><button name="{{.Field}}" value="{{.Row.ID}}">Update</button></form>
 {{else if .Deleted}}{{template "getback" .Row.ID}}
 {{end}}{{else}}<div class="what"><span class="quiet">Not known</span></div>
 {{end}}</li>
 {{end}}</ul>
-{{end}}{{if .Recipes}}<details{{if .Choosing}} open{{end}}><summary>{{if .NoneKnown}}Choose recipes{{else}}Change the dials{{end}}</summary>
+{{end}}{{if .Recipes}}<details{{if .Choosing}} open{{end}} data-show="free"{{if not $.Status.Free}} hidden{{end}}><summary>{{if .NoneKnown}}Choose recipes{{else}}Change the dials{{end}}</summary>
 <form method="post" action="/dial" data-wait="Writing the dials…" data-limit="60" class="choose">
 {{range $slot := .Slots}}<label><span class="letter">{{.Letter}}</span>
 <select name="{{.Field}}"{{if not .Known}} required{{end}}>
@@ -51,7 +51,7 @@
 <ul class="rows">
 <li><span class="what" id="agents">Agents may start a brew</span>
 <form method="post" action="/settings"><button class="switch" role="switch" aria-checked="{{.Agents}}" aria-labelledby="agents" name="agents" value="{{if .Agents}}off{{else}}on{{end}}"><span></span></button></form></li>
-<li><label class="what" for="hours">Give the xBloom app</label>
+<li><label class="what" for="hours">Take the machine back after</label>
 <form method="post" action="/settings" data-auto><select id="hours" name="hours">
 {{range .Hours}}<option value="{{.Hours}}"{{if .Selected}} selected{{end}}>{{.Text}}</option>
 {{end}}</select><noscript><button>Save</button></noscript></form></li>

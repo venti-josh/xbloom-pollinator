@@ -55,7 +55,7 @@
 {{template "notes" .}}</form>
 {{if not .Unsaved}}{{with .ID}}<section class="actions" id="actions">
 <a class="button primary brew" href="/recipes/{{.}}/brew" data-show="free"{{if not $.Status.Free}} hidden{{end}}>Brew</a>
-<form method="post" action="/dial" data-wait="Writing $…" data-limit="60" class="letters"><span data-busy>Put on dial</span>
+<form method="post" action="/dial" data-wait="Writing $…" data-limit="60" class="letters" data-show="free"{{if not $.Status.Free}} hidden{{end}}><span data-busy>Put on dial</span>
 <button name="a" value="{{.}}">A</button><button name="b" value="{{.}}">B</button><button name="c" value="{{.}}">C</button></form>
 <a class="button" href="/recipes/new?from={{.}}">Duplicate</a>
 <a class="button" href="/recipes/{{.}}/history">History</a>

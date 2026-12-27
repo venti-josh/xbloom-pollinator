@@ -151,7 +151,11 @@ func (s *server) home(w http.ResponseWriter, r *http.Request) {
 	}
 
 	n := s.noticeOf(r)
-	// What is said elsewhere on the page is not said twice.
+	// What is said elsewhere on the page is not said twice, and a dial with a
+	// deleted recipe has the button.
+	if slices.ContainsFunc(b.Slots, func(v slotView) bool { return v.Deleted && v.Row.ID == n.GetBack }) {
+		n.GetBack = ""
+	}
 	if n.Text == b.Problem {
 		n = notice{}
 	} else if status.Outcome != "" {
@@ -163,7 +167,7 @@ func (s *server) home(w http.ResponseWriter, r *http.Request) {
 func hourText(h int) string {
 	switch h {
 	case 0:
-		return "No limit"
+		return "never"
 	case 1:
 		return "1 hour"
 	}
@@ -272,9 +276,13 @@ func (s *server) start(r *http.Request, a *attempt, id, token string) {
 	defer close(a.done)
 	a.err = core.ErrNotAcknowledged // if Brew panics
 	before, _ := s.svc.Activity()
+	e, _ := s.lib.Get(id) // the core refuses the token if this is not what was confirmed
 	a.err = during(&s.starting, func() error { return s.svc.Brew(r.Context(), id, token, true, owner) })
 	after, _ := s.svc.Activity()
 	a.shown = after.Kind == core.KindBrew && after.RecipeID == id && after.Author == owner && !after.Started.Equal(before.Started)
+	if a.shown {
+		s.water.set(after, water(e.Recipe))
+	}
 	if a.err != nil {
 		slog.Info("a brew from the page did not start", "reason", a.err)
 	}
@@ -304,30 +312,39 @@ func during(n *atomic.Int32, call func() error) error {
 func (s *server) cancel(w http.ResponseWriter, r *http.Request) {
 	before, _ := s.svc.Activity()
 	writing := s.writing.Load() > 0
-	err := during(&s.cancelling, func() error { return s.svc.Cancel(r.Context()) })
-	after, _ := s.svc.Activity()
-	text, said := "", false // by the status
+	name := ""
+	if before.Kind == core.KindBrew && (before.Outcome == core.Running || s.svc.MayBeLoaded()) {
+		name = before.RecipeName
+	}
+	err := during(&s.cancelling, func() error {
+		err := s.svc.Cancel(r.Context())
+		now, _ := s.svc.Activity()
+		s.lastCancel.set(s.now(), err == nil, name, now)
+		return err
+	})
+	text := "" // what the status does not say
 	switch {
 	case err != nil:
 		slog.Warn("a cancel was not confirmed", "reason", err)
-		text = err.Error()
-		said = after.Kind == core.KindBrew && after.Detail == text
+		text = inWords(err.Error())
 	case writing:
 		text = "Writing to the dials was cancelled. Nothing is loaded or brewing."
-	case before.Kind != core.KindBrew || before.Outcome != core.Running: // it was started at the machine
-		text = "Nothing is loaded or brewing now."
 	}
 	switch {
 	case r.PostForm.Has("dose"): // from the editor, without script
 		e := typed(r.PostForm.Get("id"), r.PostForm)
 		if text == "" {
-			text = "The brew was cancelled."
+			text = "Cancelled."
 		}
 		e.Message = notice{Text: text + " What you typed is still here, and not saved."}
 		s.open(w, r, e)
-	case text == "" || said:
-		reply(w, r, "/", text)
+	case text == "", err == nil && r.Header.Get("Accept") == "application/json": // the bar says it
+		send(w, r, "/")
 	default:
+		if v := s.look().view(); v.Detail == text || v.Outcome == text {
+			reply(w, r, "/", text)
+			return
+		}
 		s.tell(w, r, "/", notice{Text: text})
 	}
 }

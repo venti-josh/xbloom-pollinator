@@ -3,6 +3,7 @@ package web
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -16,6 +17,9 @@ import (
 // not known is taken to be possibly running. None takes nearly as long.
 const recent = 30 * time.Minute
 
+// afterCancel is how long a cancel that was confirmed is shown for.
+const afterCancel = 5 * time.Second
+
 // Status is what the page says about the machine, in words for the person making
 // coffee. An empty text is not shown.
 type Status struct {
@@ -26,12 +30,17 @@ type Status struct {
 	Tone     string `json:"tone"` // ok, busy, off or bad
 	Line     string `json:"line"` // the link, if the headline is about the machine
 	Headline string `json:"headline"`
+	State    string `json:"state"` // the headline, or for a while after a cancel that
 	Detail   string `json:"detail"`
 	Brew     string `json:"brew"`    // which one, and who started it
 	Name     string `json:"name"`    // of the recipe that Cancel is about, if it is ours
 	Outcome  string `json:"outcome"` // what is to be known about its end
 	Weights  string `json:"weights"`
 	Note     string `json:"note"`
+
+	// Cancelled is said in Cancel's place for afterCancel, and nothing is offered
+	// meanwhile that a hurried second tap could hit.
+	Cancelled string `json:"cancelled"`
 
 	Cancel  bool   `json:"cancel"`  // something could be loaded, brewing or unknown
 	Ready   bool   `json:"ready"`   // a brew can be confirmed now
@@ -51,6 +60,10 @@ type snapshot struct {
 	released bool
 	loaded   bool // see core.MayBeLoaded
 	total    int  // the water of the activity's recipe in ml, 0 if not known
+	// How the last Cancel from the page ended, while it is about this activity.
+	uncancelled   bool // it was not confirmed
+	cancelled     bool // it was, a moment ago
+	cancelledName string
 	// Calls from the page that have not returned. The core's activity begins a
 	// moment after a Brew or PutOnDial does.
 	starting, writing, cancelling bool
@@ -60,27 +73,60 @@ func (s *server) look() snapshot {
 	x := snapshot{now: s.now(), link: s.owner.Status(), starting: s.starting.Load() > 0, writing: s.writing.Load() > 0, cancelling: s.cancelling.Load() > 0}
 	x.activity, _ = s.svc.Activity() // before MayBeLoaded, which says why
 	x.loaded = s.svc.MayBeLoaded()
-	x.total = s.waterOf(x.activity)
+	x.total = s.water.of(x.activity)
+	s.lastCancel.show(&x)
 	x.since, x.until, x.released = s.svc.Released()
 	return x
 }
 
-// waterOf is how much water a brew takes. The status asks every second, so it is
-// looked up once for each brew, while the recipe is still the one that was
-// confirmed.
-func (s *server) waterOf(a core.Activity) int {
-	if a.Kind != core.KindBrew {
+// waterMemo is how much water a brew takes, as its recipe was when it was sent.
+// That is only known of a brew from this page.
+type waterMemo struct {
+	mu   sync.Mutex
+	brew time.Time // when it was started
+	ml   int
+}
+
+func (m *waterMemo) set(a core.Activity, ml int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.brew, m.ml = a.Started, ml
+}
+
+func (m *waterMemo) of(a core.Activity) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if a.Kind != core.KindBrew || !m.brew.Equal(a.Started) {
 		return 0
 	}
-	s.water.Lock()
-	defer s.water.Unlock()
-	if !s.water.brew.Equal(a.Started) {
-		s.water.brew, s.water.ml = a.Started, 0
-		if e, err := s.lib.Get(a.RecipeID); err == nil {
-			s.water.ml = water(e.Recipe)
-		}
+	return m.ml
+}
+
+// lastCancel is how the last Cancel from the page ended.
+type lastCancel struct {
+	mu        sync.Mutex
+	at        time.Time // zero if there was none
+	confirmed bool
+	name      string    // of the recipe it was about, if it was ours
+	about     time.Time // when the activity it found began
+}
+
+func (c *lastCancel) set(at time.Time, confirmed bool, name string, a core.Activity) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.at, c.confirmed, c.name, c.about = at, confirmed, name, a.Started
+}
+
+// show puts it into x, unless something else has begun since.
+func (c *lastCancel) show(x *snapshot) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.at.IsZero() || !c.about.Equal(x.activity.Started) {
+		return
 	}
-	return s.water.ml
+	x.uncancelled = !c.confirmed
+	x.cancelled = c.confirmed && x.now.Sub(c.at) < afterCancel
+	x.cancelledName = c.name
 }
 
 var stateNames = map[protocol.State]string{
@@ -116,6 +162,7 @@ func (x snapshot) view() Status {
 	writing := x.writing || sending
 	maybe := x.loaded && !running // the activity is over, and the recipe may not be
 
+	said := x.cancelling
 	switch {
 	case x.cancelling:
 		v.Tone, v.Headline, v.Detail = "busy", "Cancelling…", "This can take 10 seconds."
@@ -130,11 +177,19 @@ func (x snapshot) view() Status {
 	case maybe && connected && (x.link.StateInferred || harmless(m.State) || m.State == protocol.Unknown):
 		// It said so before, or has not said anything since.
 		v.Tone, v.Headline, v.Detail = "busy", "A recipe may be loaded", "It could still start. Cancel it, or stop it at the machine."
+		if x.uncancelled || a.Detail == core.ErrCancelUnconfirmed.Message {
+			v.Detail = uncancelled
+		}
+		said = true
 	case maybe && !connected:
 		v.Detail = "A recipe may be loaded, and could still start. Look at the machine."
+		said = true
 	}
 	if brew {
 		v.brewWords(x, running, ended, atRest && !maybe)
+	}
+	if said { // all there is to know now
+		v.Outcome = ""
 	}
 	if connected && (m.State == protocol.Brewing || m.State == protocol.Paused || m.State == protocol.Done) && m.WaterG >= 1 {
 		of := ""
@@ -155,6 +210,9 @@ func (x snapshot) view() Status {
 	case "", link.NoteStuck:
 	default:
 		v.Note = x.link.Note + "."
+	}
+	if x.cancelling {
+		v.Note = ""
 	}
 
 	if connected {
@@ -178,6 +236,14 @@ func (x snapshot) view() Status {
 	rests := connected && (m.State == protocol.Idle || m.State == protocol.AutoSelector)
 	v.Ready = idle && !x.released && rests // as the core sees it, also if that is only inferred
 	v.Free = idle && (v.Ready || !v.Cancel)
+	v.State = v.Headline
+	if x.cancelled && !v.Cancel {
+		v.State, v.Name, v.Cancelled = "Cancelled", x.cancelledName, "Cancelled"
+		if v.Name != "" {
+			v.Cancelled += " · " + v.Name
+		}
+		v.Ready, v.Free, v.Release = false, false, false
+	}
 	if a.Kind == core.KindDial && !running {
 		v.Dial = a.Ended.UTC().Format(time.RFC3339Nano)
 	}
@@ -211,6 +277,8 @@ func (v *Status) linkWords(x snapshot) {
 	}
 }
 
+const uncancelled = "The machine didn’t confirm the cancel, so it could still brew. Cancel again, or stop it at the machine."
+
 const starting, startingDetail = "Starting the brew", "This can take up to 40 seconds."
 
 func (v *Status) brewWords(x snapshot, running, ended, atRest bool) {
@@ -219,7 +287,7 @@ func (v *Status) brewWords(x snapshot, running, ended, atRest bool) {
 	switch {
 	case running:
 		v.Brew = name + " · started by " + who(a.Author) + " at " + clock(a.Started, x.now)
-		v.Outcome = a.Detail
+		v.Outcome = inWords(a.Detail)
 	case !ended:
 	case a.Outcome == core.Done:
 		if x.link.Machine.State == protocol.Done {
@@ -237,9 +305,17 @@ func (v *Status) brewWords(x snapshot, running, ended, atRest bool) {
 		case a.Outcome == core.LinkLost && atRest:
 			v.Outcome = "The machine is at rest again. How the brew ended isn’t known."
 		default:
-			v.Outcome = a.Detail
+			v.Outcome = inWords(a.Detail)
 		}
 	}
+}
+
+// inWords is what the core says, in the page's words where those differ.
+func inWords(text string) string {
+	if text == core.ErrCancelUnconfirmed.Message {
+		return uncancelled
+	}
+	return text
 }
 
 func machineWords(m protocol.Event) (headline, detail, tone string) {

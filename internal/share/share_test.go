@@ -387,8 +387,8 @@ func TestFetchSaysWhatItCouldNotMap(t *testing.T) {
 		"empty pours":          {set("pourList", []any{}), []string{"pours"}, "", nil},
 		"no volume":            {setPour(1, "volume", nil), []string{"pours[1].volume"}, "water volume for pour 2", nil},
 		"volume 70.5":          {setPour(1, "volume", 70.5), []string{"pours[1].volume"}, "70.5", nil},
-		"temp 98":              {setPour(1, "temperature", 98), []string{"pours[1].temp"}, "boiling", nil},
-		"temp 20":              {setPour(1, "temperature", 20), []string{"pours[1].temp"}, "room temperature", nil},
+		"temp 98":              {setPour(1, "temperature", 98), []string{"pours[1].temp"}, "uses boiling water for pour 2", nil},
+		"temp 20":              {setPour(1, "temperature", 20), []string{"pours[1].temp"}, "uses water at room temperature for pour 2", nil},
 		"temp bool":            {setPour(1, "temperature", true), []string{"pours[1].temp"}, "temperature", nil},
 		"no pause":             {setPour(1, "pausing", nil), []string{"pours[1].pause"}, "pause", nil},
 		"pause 1.5":            {setPour(1, "pausing", 1.5), []string{"pours[1].pause"}, "1.5", nil},
@@ -399,7 +399,7 @@ func TestFetchSaysWhatItCouldNotMap(t *testing.T) {
 		"pattern 4":            {setPour(1, "pattern", 4), []string{"pours[1].pattern"}, "pattern", nil},
 		"pattern 2.5":          {setPour(1, "pattern", 2.5), []string{"pours[1].pattern"}, "pattern", nil},
 		"no pattern":           {setPour(1, "pattern", nil), []string{"pours[1].pattern"}, "pattern", nil},
-		"shake before":         {setPour(0, "isEnableVibrationBefore", 1), nil, "before pour 1", func(r recipe.Recipe) bool { return !r.Pours[0].Agitate }},
+		"shake before":         {setPour(0, "isEnableVibrationBefore", 1), nil, "agitates before pour 1", func(r recipe.Recipe) bool { return !r.Pours[0].Agitate }},
 		"shake before unknown": {setPour(1, "isEnableVibrationBefore", nil), nil, "before pour 2", nil},
 		"shake unknown":        {setPour(1, "isEnableVibrationAfter", 0), nil, "after pour 2", nil},
 		"shake ring":           {setPour(0, "isEnableVibrationAfter", 1), []string{"pours[0].agitate"}, "", nil},
@@ -443,7 +443,9 @@ func TestFetchSaysWhatItCouldNotMap(t *testing.T) {
 func TestFetchNotes(t *testing.T) {
 	c, _ := serve(t, reply(edited(t, func(vo map[string]any) {
 		vo["isEnableBypassWater"], vo["bypassVolume"], vo["bypassTemp"] = 1, 9, 72
-		pour(vo, 1)["temperature"] = 98
+		pour(vo, 0)["temperature"], pour(vo, 1)["temperature"] = 98, 98
+		pour(vo, 0)["isEnableVibrationBefore"] = 1
+		pour(vo, 1)["isEnableVibrationBefore"] = 1
 		pour(vo, 2)["isEnableVibrationBefore"] = 1
 		pour(vo, 1)["pattern"] = 3
 	})))
@@ -452,9 +454,9 @@ func TestFetchNotes(t *testing.T) {
 		t.Fatalf("notes in the recipe %q, %v", r.Notes, err)
 	}
 	want := []Note{
-		{"Pour 2 is set to boiling (BP) in xBloom, which can't be sent from here. Choose a temperature.", 2, false},
-		{"xBloom agitates before pour 3. That can't be set here and was left out.", 3, true},
-		{"xBloom also adds 9 ml of bypass water at 72 °C. That can't be set here and was left out.", 0, true},
+		{"xBloom's version adds 9 ml of bypass water at 72 °C, not included here.", 0, true},
+		{"xBloom's version uses boiling water for pours 1 and 2, which can't be set here.", 0, true},
+		{"xBloom's version agitates before pours 1, 2 and 3, not included here.", 0, true},
 	}
 	if !reflect.DeepEqual(notes, want) {
 		t.Errorf("notes = %+v", notes)

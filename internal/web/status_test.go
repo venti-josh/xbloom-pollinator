@@ -84,6 +84,14 @@ func TestStatusWords(t *testing.T) {
 			snapshot{link: at(link.Connected, protocol.AutoSelector), activity: ended(core.Unknown, 2*time.Hour), loaded: true},
 			Status{Line: "Connected", Headline: "A recipe may be loaded", Detail: "It could still start. Cancel it, or stop it at the machine.", Name: "V60", Cancel: true},
 		},
+		"may be loaded, and the brew has just failed": {
+			snapshot{link: at(link.Connected, protocol.AutoSelector), activity: ended(core.Refused, time.Minute), loaded: true},
+			Status{Line: "Connected", Headline: "A recipe may be loaded", Detail: "It could still start. Cancel it, or stop it at the machine.", Brew: "V60 · refused at 13:59", Cancel: true},
+		},
+		"may be loaded after a cancel": {
+			snapshot{link: at(link.Connected, protocol.AutoSelector), activity: ended(core.Refused, time.Minute), loaded: true, uncancelled: true},
+			Status{Line: "Connected", Headline: "A recipe may be loaded", Detail: "The machine didn’t confirm the cancel, so it could still brew. Cancel again, or stop it at the machine.", Brew: "V60 · refused at 13:59", Cancel: true},
+		},
 		"may be loaded, and out of water": {
 			snapshot{link: with(at(link.Connected, protocol.Error), func(s *link.Status) { s.Machine.ErrorCode = 0x0C }), activity: ended(core.Refused, time.Minute), loaded: true},
 			Status{Line: "Connected", Headline: "Out of water", Brew: "V60 · refused at 13:59", Name: "V60", Outcome: "Why.", Cancel: true},
@@ -113,14 +121,25 @@ func TestStatusWords(t *testing.T) {
 			Status{Line: "Connected", Headline: "Starting the brew", Detail: "This can take up to 40 seconds.", Brew: "V60 · started by you at 14:00", Cancel: true},
 		},
 		"cancelling": {
-			snapshot{link: at(link.Connected, protocol.Brewing), cancelling: true},
-			Status{Line: "Connected", Headline: "Cancelling…", Detail: "This can take 10 seconds.", Cancel: true},
+			snapshot{link: with(at(link.Connected, protocol.AutoSelector), func(s *link.Status) { s.Note = "Something else" }), cancelling: true, activity: core.Activity{Kind: core.KindBrew, RecipeName: "V60", Author: "owner", Started: now, Detail: "Wait."}},
+			Status{Line: "Connected", Headline: "Cancelling…", Detail: "This can take 10 seconds.", Brew: "V60 · started by you at 14:00", Cancel: true},
+		},
+		"cancelled": {
+			snapshot{link: at(link.Connected, protocol.AutoSelector), cancelled: true, cancelledName: "Small cup"},
+			Status{Line: "Connected", Headline: "Ready to brew", State: "Cancelled", Name: "Small cup", Cancelled: "Cancelled · Small cup"},
+		},
+		"cancelled, and the machine brews": {
+			snapshot{link: at(link.Connected, protocol.Brewing), cancelled: true, cancelledName: "Small cup"},
+			Status{Line: "Connected", Headline: "Brewing", Cancel: true},
 		},
 	} {
 		c.x.now = now
 		got := c.x.view()
 		c.want.Link, c.want.Machine, c.want.Tone = got.Link, got.Machine, got.Tone
 		c.want.Ready, c.want.Free = strings.Contains(offers[name], "ready"), strings.Contains(offers[name], "free")
+		if c.want.State == "" {
+			c.want.State = c.want.Headline
+		}
 		if name := "V60"; strings.Contains(c.want.Brew, name) {
 			c.want.Name = name
 		}

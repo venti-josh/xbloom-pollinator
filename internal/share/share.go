@@ -226,6 +226,7 @@ func read(body []byte) (recipe.Recipe, []Note, error) {
 	r.RPM = whole(vo, "rpm", "RPM", -1)
 
 	total, spiral := 0.0, false
+	var boiling, room, shaken []int              // the pours
 	r.Pours = make([]recipe.Pour, 0, len(pours)) // not nil, as read back from YAML
 	for i, p := range pours {
 		pour = i + 1
@@ -240,9 +241,9 @@ func read(body []byte) (recipe.Recipe, []Note, error) {
 
 		// The share page shows these two names instead of the number.
 		if out.TempC > 95 {
-			note("Pour %d is set to boiling (BP) in xBloom, which can't be sent from here. Choose a temperature.", i+1)
+			boiling = append(boiling, i+1)
 		} else if out.TempC != 0 && out.TempC < 40 {
-			note("Pour %d is set to room temperature (RT) in xBloom, which can't be sent from here. Choose a temperature.", i+1)
+			room = append(room, i+1)
 		}
 
 		// The codes, inferred from the pictures the share page draws for them.
@@ -267,7 +268,7 @@ func read(body []byte) (recipe.Recipe, []Note, error) {
 		}
 		switch p["isEnableVibrationBefore"] {
 		case 1.0:
-			differs("xBloom agitates before pour %d. That can't be set here and was left out.", i+1)
+			shaken = append(shaken, i+1)
 		case 2.0:
 		default:
 			note("xBloom didn't say whether to agitate before pour %d. It is left out here.", i+1)
@@ -285,9 +286,19 @@ func read(body []byte) (recipe.Recipe, []Note, error) {
 	case 1.0:
 		ml, _ := number(vo, "bypassVolume", "bypass volume")
 		temp, _ := number(vo, "bypassTemp", "bypass temperature")
-		differs("xBloom also adds %g ml of bypass water at %g °C. That can't be set here and was left out.", ml, temp)
+		differs("xBloom's version adds %g ml of bypass water at %g °C, not included here.", ml, temp)
 	default:
 		note("xBloom didn't say whether this recipe adds bypass water. None is added here.")
+	}
+
+	if boiling != nil {
+		differs("xBloom's version uses boiling water for %s, which can't be set here.", which(boiling))
+	}
+	if room != nil {
+		differs("xBloom's version uses water at room temperature for %s, which can't be set here.", which(room))
+	}
+	if shaken != nil {
+		differs("xBloom's version agitates before %s, not included here.", which(shaken))
 	}
 
 	// Ratio stays unset: the pours and dose decide what is brewed.
@@ -295,6 +306,22 @@ func read(body []byte) (recipe.Recipe, []Note, error) {
 		note("xBloom gives the ratio as 1:%g, but the pours make 1:%.1f. The pours are what is brewed.", said, total/r.DoseG)
 	}
 	return r, notes, nil
+}
+
+// which names pours, as "pours 1, 2 and 4".
+func which(pours []int) string {
+	text := fmt.Sprint(pours[0])
+	for i, n := range pours[1:] {
+		if i == len(pours)-2 {
+			text += fmt.Sprintf(" and %d", n)
+		} else {
+			text += fmt.Sprintf(", %d", n)
+		}
+	}
+	if len(pours) == 1 {
+		return "pour " + text
+	}
+	return "pours " + text
 }
 
 // grind is the grind size, 0 only if xBloom says the grinder is off.

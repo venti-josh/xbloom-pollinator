@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,8 +23,8 @@ const (
 	binWait = 300 * time.Millisecond // how long a page waits for the deleted recipes
 
 	// historyTime is how long the history page reads old versions for. Each means
-	// going through the whole history, which can take the Pi seconds. The rest is
-	// there on the next visit.
+	// going through the whole history, which can take the Pi seconds. The next
+	// visit goes on, by one at least.
 	historyTime = 3 * time.Second
 	maxPast     = 500 // versions remembered
 )
@@ -43,16 +44,23 @@ func (b *bin) warm(read func() ([]library.Deletion, error)) (done chan struct{})
 	if b.running == nil {
 		b.running = make(chan struct{})
 		go func() {
-			list, err := read()
-			if err != nil {
+			var list []library.Deletion
+			defer func() {
+				if p := recover(); p != nil { // it would end the program, and a brew with it
+					slog.Error("could not read the deleted recipes", "panic", p, "stack", string(debug.Stack()))
+					list = nil
+				}
+				b.mu.Lock()
+				defer b.mu.Unlock()
+				b.list = list
+				close(b.running)
+				b.running = nil
+			}()
+			var err error
+			if list, err = read(); err != nil {
 				slog.Warn("could not read the deleted recipes", "error", err)
 				list = nil
 			}
-			b.mu.Lock()
-			defer b.mu.Unlock()
-			b.list = list
-			close(b.running)
-			b.running = nil
 		}()
 	}
 	return b.running
@@ -86,18 +94,20 @@ type past struct {
 	read map[string]library.Entry
 }
 
-func (p *past) get(lib *library.Library, id, hash string, late bool) (library.Entry, bool) {
+// get returns a version, and whether it had to be read now. If it is late, only
+// one that is remembered.
+func (p *past) get(lib *library.Library, id, hash string, late bool) (e library.Entry, ok, now bool) {
 	key := id + " " + hash
 	p.mu.Lock()
-	e, ok := p.read[key]
+	e, ok = p.read[key]
 	p.mu.Unlock()
 	if ok || late {
-		return e, ok
+		return e, ok, false
 	}
 	e, err := lib.GetVersion(id, hash)
 	if err != nil {
 		slog.Warn("could not read an old version", "id", id, "error", err)
-		return e, false
+		return e, false, true
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -105,7 +115,7 @@ func (p *past) get(lib *library.Library, id, hash string, late bool) (library.En
 		p.read = map[string]library.Entry{}
 	}
 	p.read[key] = e
-	return e, true
+	return e, true, true
 }
 
 // number is one of the values a version is known by.
@@ -127,6 +137,7 @@ type historyView struct {
 	Deleted  bool
 	Trouble  string
 	Versions []versionView
+	Older    bool // there are some that were not read for lack of time
 }
 
 func (s *server) history(w http.ResponseWriter, r *http.Request) {
@@ -145,10 +156,18 @@ func (s *server) history(w http.ResponseWriter, r *http.Request) {
 		slog.Error("could not read the history", "id", id, "error", err)
 		b.Trouble = "The history can’t be read. The recipe itself is not affected."
 	}
-	began := time.Now()
-	known := make([]*recipe.Recipe, len(versions))
+	began, late := time.Now(), false
+	known, unread := make([]*recipe.Recipe, len(versions)), make([]bool, len(versions))
 	for i, v := range versions {
-		if old, ok := s.past.get(s.lib, id, v.Hash, time.Since(began) > historyTime); ok && old.ParseError == "" {
+		if r.Context().Err() != nil {
+			return
+		}
+		old, ok, now := s.past.get(s.lib, id, v.Hash, late)
+		late = late || now && time.Since(began) >= s.historyTime
+		if unread[i] = !ok && !now; unread[i] {
+			b.Older = true
+		}
+		if ok && old.ParseError == "" {
 			known[i] = &old.Recipe
 			if b.Deleted && b.Name == id {
 				b.Name = rowOf(old.Recipe).Name
@@ -168,6 +187,9 @@ func (s *server) history(w http.ResponseWriter, r *http.Request) {
 				before = known[i+1]
 			}
 			view.Numbers, view.Also = numbers(*known[i], before)
+			if i+1 < len(versions) && unread[i+1] {
+				view.Also = "not compared yet"
+			}
 		}
 		b.Versions = append(b.Versions, view)
 	}
@@ -271,7 +293,7 @@ func (s *server) changedBy(now library.Entry) string {
 	if err != nil || len(versions) == 0 {
 		return ""
 	}
-	last, ok := s.past.get(s.lib, id, versions[0].Hash, false)
+	last, ok, _ := s.past.get(s.lib, id, versions[0].Hash, false)
 	_, by := described(versions[0])
 	switch {
 	case !ok || last.Revision != now.Revision || by == "": // the file was changed since

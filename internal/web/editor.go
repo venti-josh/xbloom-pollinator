@@ -276,11 +276,12 @@ func (e *editor) Pours() []pourView {
 }
 
 // about returns what the import had to say about the pour that had this number
-// then, or about none with "0".
+// then, or about none with "0". What makes xBloom's version differ for good is in
+// the recipe's notes.
 func (e *editor) about(pour string) []string {
 	var out []string
 	for _, n := range e.notes {
-		if strconv.Itoa(n.Pour) == pour {
+		if !n.Differs && strconv.Itoa(n.Pour) == pour {
 			out = append(out, n.Text)
 		}
 	}
@@ -315,16 +316,29 @@ func (s *server) showEditor(w http.ResponseWriter, r *http.Request, draft *edito
 		e.Key = rand.Text()
 	}
 	if e.Imported != "" {
-		e.notes, _ = s.imports.get(e.Imported)
+		var there bool
+		e.notes, there = s.imports.get(e.Imported)
+		differs := func(n share.Note) bool { return n.Differs }
+		const see = "The notes say what differs from xBloom’s version."
 		n.Items = append(n.Items, e.about("0")...)
 		switch {
+		case !there: // a restart, most likely
+			e.Imported = "" // so that the page has Import again
+			n.Text = strings.TrimSpace(n.Text + " The warnings from the import are gone. Import the recipe again to see them.")
 		case n.Text != "":
 		case len(n.Items) > 0:
 			n.Text = "Not saved yet. Check these first"
-		case len(e.notes) > 0 || len(e.Problems) > 0:
-			n.Text = "Not saved yet. Check what is marked below."
+			if slices.ContainsFunc(e.notes, differs) {
+				n.Items = append(n.Items, see)
+			}
 		default:
 			n.Text = "Not saved yet."
+			if len(e.Problems) > 0 || slices.ContainsFunc(e.notes, func(n share.Note) bool { return !n.Differs }) {
+				n.Text += " Check what is marked below."
+			}
+			if slices.ContainsFunc(e.notes, differs) {
+				n.Text += " " + see
+			}
 		}
 	}
 	s.render(w, http.StatusOK, "editor", page{Title: title, Notice: n, Editing: true, Body: e})
