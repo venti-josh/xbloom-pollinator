@@ -24,7 +24,11 @@ const (
 	serialLen = 13
 	// The documented data is 34 bytes at least, and its last field ends at 37.
 	infoMin, infoMax = 34, 37
+	// Firmware V12.0D.500 sends this many, with 0xFF where the model would be.
+	infoMeasured = 63
 )
+
+var noModel = bytes.Repeat([]byte{0xFF}, 6)
 
 // redactor turns received packets into printable text, leaving out the
 // machine's serial number and Bluetooth address. Captures of this output are
@@ -118,11 +122,13 @@ func (r *redactor) machineInfo(rx *rxFrame, b []byte, err error) {
 	if err == nil && f.Type == protocol.TypeNotify && f.Cmd == cmdMachineInfo &&
 		len(f.Payload) > 0 && f.Payload[0] == 0xC1 {
 		d := f.Payload[1:]
-		if len(d) >= infoMin && len(d) <= infoMax {
+		documented := len(d) >= infoMin && len(d) <= infoMax
+		measured := len(d) == infoMeasured && bytes.Equal(d[13:19], noModel)
+		if documented || measured {
 			serial, ok1 := textField(d[:serialLen])
 			model, ok2 := textField(d[13:19])
 			firmware, ok3 := textField(d[19:29])
-			if ok1 && ok2 && ok3 && len(serial) >= 4 && len(firmware) > 1 &&
+			if ok1 && (ok2 || measured) && ok3 && len(serial) >= 4 && len(firmware) > 1 &&
 				firmware[0] == 'V' && firmware[1] >= '0' && firmware[1] <= '9' {
 				shown, mask := "[redacted]", make([]bool, len(b))
 				if r.off {
@@ -132,10 +138,20 @@ func (r *redactor) machineInfo(rx *rxFrame, b []byte, err error) {
 					for i := range serialLen {
 						mask[10+i] = true
 					}
+					maskUnknown(mask[10:len(b)-2], d, measured)
 					// The checksum is computed over the serial.
 					mask[len(b)-2], mask[len(b)-1] = true, true
 				}
 				rx.hex, rx.info = r.hex(b, mask), true
+				if measured {
+					rest := "not decoded"
+					if !r.off {
+						rest = "not decoded and hidden except a known mode value"
+					}
+					rx.desc = fmt.Sprintf("machine information: serial %s, firmware %q, %d further bytes %s",
+						shown, firmware, len(d)-29, rest)
+					return
+				}
 				rx.desc = fmt.Sprintf("machine information: serial %s, model %q, firmware %q, water level %d, system status %d",
 					shown, model, firmware, d[33], byteAt(d, 34))
 				if len(d) > 36 {
@@ -154,6 +170,24 @@ func (r *redactor) machineInfo(rx *rxFrame, b []byte, err error) {
 		return
 	}
 	rx.hex, rx.desc = hidden(b), fmt.Sprintf("machine information: %s, data hidden", why)
+}
+
+// maskUnknown marks the bytes of the information data d, from the end of the
+// firmware version on, whose meaning is not known: they may identify the
+// machine. The documented layout names the water level (33), system status (34)
+// and water volume (36). In the measured one only the mode (51 to 54) is read,
+// and only when it holds a value command 11511 takes.
+func maskUnknown(mask []bool, d []byte, measured bool) {
+	for i := 29; i < len(d); i++ {
+		mask[i] = measured || (i != 33 && i != 34 && i != 36)
+	}
+	if !measured {
+		return
+	}
+	switch string(d[51:55]) {
+	case "\x91\x32\x78\x56", "\x00\x00\x00\x00": // Auto, Pro
+		clear(mask[51:55])
+	}
 }
 
 func byteAt(b []byte, i int) byte {

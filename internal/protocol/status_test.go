@@ -172,3 +172,18 @@ func FuzzParseNotification(f *testing.F) {
 		}
 	})
 }
+
+// The layout firmware V12.0D.500 sends (docs/protocol.md, "Machine
+// information"): 63 data bytes with 0xFF where the sources put a model.
+func TestParseNotificationMeasuredMachineInfo(t *testing.T) {
+	data := make([]byte, 63)
+	copy(data, "A00B00C00D000") // made up
+	copy(data[13:], "\xff\xff\xff\xff\xff\xff")
+	copy(data[19:], "V12.0D.500")
+	copy(data[29:], "\x11\x22\x33\x44\x55\x66\x77\x88") // made up
+	copy(data[51:], "\x91\x32\x78\x56")                 // the Auto mode value
+	e, ok := ParseNotification(notify(0x9E49, append([]byte{0xC1}, data...)...))
+	if want := (Event{Kind: KindMachineInfo, Cmd: 0x9E49, Firmware: "V12.0D.500"}); !ok || e != want {
+		t.Errorf("info = %+v, %v, want %+v", e, ok, want)
+	}
+}

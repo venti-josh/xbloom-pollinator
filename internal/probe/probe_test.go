@@ -405,3 +405,19 @@ func TestHoldSaysWhenTheBluetoothStackIsStuck(t *testing.T) {
 		t.Errorf("output:\n%s", out)
 	}
 }
+
+// The advertised name need not start with XBLOOM: the service is what counts.
+func TestScanDoesNotFaultAMachineByItsName(t *testing.T) {
+	var out strings.Builder
+	scan := func(ctx context.Context, found func(link.Advert)) error {
+		found(link.Advert{Name: "OTHER " + testSerial, RSSI: -61, HasService: true})
+		<-ctx.Done()
+		return nil
+	}
+	code := Run(context.Background(), []string{"scan", "--for", "10ms"}, &out, &out, Deps{Scan: scan})
+	got := out.String()
+	if code != 0 || strings.Contains(got, "XBLOOM") || !strings.Contains(got, "name not shown") || !strings.Contains(got, "service advertised: yes") {
+		t.Errorf("exit %d:\n%s", code, got)
+	}
+	assertNoSerial(t, got)
+}

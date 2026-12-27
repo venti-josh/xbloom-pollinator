@@ -136,8 +136,8 @@ func ParseNotification(b []byte) (Event, bool) {
 var version = regexp.MustCompile(`^V[0-9]{1,3}\.[0-9A-Z]{1,4}\.[0-9]{1,4}$`)
 
 // firmware reads the version from the machine information. The bytes before it
-// hold the serial number and are never read. The layout has not been checked
-// against a capture, so anything that does not look like a version is left out.
+// hold the serial number and are never read. The offset was confirmed on firmware
+// V12.0D.500 only, so anything that does not look like a version is left out.
 func firmware(data []byte) string {
 	const from, to, minLen = 19, 29, 34
 	if len(data) < minLen {

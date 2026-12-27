@@ -181,15 +181,16 @@ func scan(ctx context.Context, d time.Duration, out io.Writer, deps Deps) int {
 	err := deps.Scan(ctx, func(a link.Advert) {
 		found++
 		// The rest of the name may identify the machine.
-		name := "(not XBLOOM)"
+		// Machines are matched on their service; the name need not start so.
+		name := "not shown"
 		if strings.HasPrefix(a.Name, "XBLOOM") {
-			name = "XBLOOM"
+			name = `"XBLOOM"`
 		}
 		service := "no"
 		if a.HasService {
 			service = "yes"
 		}
-		fmt.Fprintf(out, "machine: name %q, signal %d dBm, service advertised: %s\n", name, a.RSSI, service)
+		fmt.Fprintf(out, "machine: name %s, signal %d dBm, service advertised: %s\n", name, a.RSSI, service)
 	})
 	if err != nil {
 		fmt.Fprintln(out, red.text("scan: "+err.Error()))

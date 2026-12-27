@@ -189,7 +189,7 @@ func (s *session) tryRead(ctx context.Context, d time.Duration) int {
 	// After Ctrl-C the cancel must still go out, and a state may be on its way.
 	uncancelled := context.WithoutCancel(ctx)
 	if interrupted && end == waited && r.stirred == "" {
-		s.logf("interrupted: still watching for %s (Ctrl-C again ends at once)", s.pace.afterStop)
+		s.logf("%s", stillWatching(s.pace.afterStop))
 		end = s.listen(uncancelled, s.pace.afterStop, stirred)
 	}
 	if end == waited {
@@ -210,6 +210,11 @@ func (s *session) tryRead(ctx context.Context, d time.Duration) int {
 	s.flush()
 	s.summarise(r)
 	return code
+}
+
+// stillWatching is said on the first Ctrl-C. A second one kills the program.
+func stillWatching(d time.Duration) string {
+	return fmt.Sprintf("interrupted: still watching for %s (Ctrl-C again ends at once, without disconnecting)", d)
 }
 
 // cancelAfterCode sends cancel, then says whether the machine is clear of it.
