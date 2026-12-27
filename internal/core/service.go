@@ -73,9 +73,9 @@ type Service struct {
 	unsaved    bool     // the file may differ from state
 	turningOff int      // calls that are switching agents off
 	problem    error
-	// loaded is there while a recipe may be loaded or about to start, and closed
-	// when it goes; see MayBeLoaded.
-	loaded chan struct{}
+	// loaded is there while a recipe may be loaded, about to start or pouring; see
+	// MayBeLoaded.
+	loaded *doubt
 }
 
 // New returns a service with the state saved at statePath, and lets go of the
@@ -88,6 +88,8 @@ func New(lib *library.Library, owner *link.Owner, statePath string, clock link.C
 		return nil, err
 	}
 	s.resumeRelease()
+	s.wg.Add(1)
+	go s.watchLink()
 	return s, nil
 }
 

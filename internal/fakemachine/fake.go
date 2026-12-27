@@ -1,6 +1,6 @@
 // Package fakemachine is a stand-in for the coffee machine: a link.Transport
 // that takes the real frames and answers with the real notifications, as
-// docs/protocol.md describes. Tests and the --fake mode run against it.
+// docs/protocol.md describes. Tests and cmd/demo run against it.
 //
 // Where the documentation does not say what the machine does, the fake takes
 // the answer that is hardest on the caller, or does nothing. Those guesses:
@@ -260,6 +260,13 @@ func (m *Machine) Starts() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.starts
+}
+
+// Brewing reports whether the machine grinds or pours, whatever it reports.
+func (m *Machine) Brewing() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.brewing()
 }
 
 // Frames returns every frame received, on any connection.

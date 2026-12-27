@@ -94,6 +94,9 @@ func (s *Service) finish(a *activity, o Outcome, detail string) {
 func (s *Service) finishLocked(a *activity, o Outcome, detail string) {
 	if a.Outcome == Running {
 		a.Outcome, a.Detail, a.Ended = o, detail, s.clock.Now()
+		if o == LinkLost && a.brewing {
+			s.lostPouring(true)
+		}
 		close(a.over)
 	}
 }

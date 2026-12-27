@@ -165,7 +165,6 @@ func TestTheLinkIsLostWithARecipeLoaded(t *testing.T) {
 		r.m.PowerOff()
 		r.clock.Advance(time.Minute)
 		r.wantLoaded(true)
-		wantErr(t, r.s.Release(), ErrNotReady)
 		r.m.PowerOn()
 		r.clock.Advance(2 * time.Minute)
 		if r.o.Status().Link != link.Connected {

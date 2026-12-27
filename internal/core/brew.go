@@ -274,6 +274,9 @@ func (b *brew) lost(err error) error {
 	e := ErrLinkLost
 	if b.committed {
 		e = ErrMayBeBrewing
+		b.s.mu.Lock()
+		b.s.lostPouring(false)
+		b.s.mu.Unlock()
 	}
 	b.s.finish(b.activity, LinkLost, e.Message)
 	return e.because(err)
@@ -354,7 +357,7 @@ var cancelCode = commandCode(protocol.Cancel())
 // arm right after it said that it rests.
 func (s *Service) halt() error {
 	s.mu.Lock()
-	quick := s.loaded == nil && s.unfinished() == nil
+	quick := s.inTheWay() == nil
 	s.mu.Unlock()
 	var acknowledged, reported bool
 	atRest := func() bool { return harmless(s.owner.Status().Machine.State) }
@@ -406,6 +409,15 @@ func finished(s protocol.State) bool {
 // harmless reports whether halt can stop waiting: the machine is finished, or
 // has a problem, which its caller tells about.
 func harmless(s protocol.State) bool { return finished(s) || s == protocol.Error }
+
+// dangerous reports whether the machine is brewing or counting down to it.
+func dangerous(s protocol.State) bool {
+	switch s {
+	case protocol.AwaitingConfirm, protocol.Brewing, protocol.Paused:
+		return true
+	}
+	return false
+}
 
 // watch follows a brew that is running, until its outcome is known.
 func (s *Service) watch(a *activity, r recipe.Recipe) {

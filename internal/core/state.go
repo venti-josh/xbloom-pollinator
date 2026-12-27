@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/venti-josh/xbloom-pollinator/internal/link"
 	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
 	"github.com/venti-josh/xbloom-pollinator/internal/recipe"
 )
@@ -283,7 +284,8 @@ const (
 
 // Release lets go of the machine so that the official app can connect, until
 // Acquire or for Settings.ReleaseHours. It is refused while a brew or a preset
-// write is running: Cancel would no longer reach the machine. While released it
+// write is running, or a recipe may be loaded or pouring: Cancel would no longer
+// reach the machine. Without the link it is not refused for that. While released it
 // changes nothing.
 //
 // A Pi has no clock that runs without power. A release therefore ends after its
@@ -299,18 +301,8 @@ func (s *Service) Release() error {
 		return err
 	}
 	defer s.end(o)
-	s.mu.Lock()
-	loaded := s.loaded != nil
-	running := s.unfinished() != nil || s.activity != nil && s.activity.Outcome == Running
-	s.mu.Unlock()
-	if running {
-		return errReleaseBrewing
-	}
-	if err := mayLetGo(s.owner.Status().Machine.State); err != nil {
+	if err := s.mayLetGo(); err != nil {
 		return err
-	}
-	if loaded {
-		return errMayBeLoaded
 	}
 
 	s.disk.Lock()
@@ -325,7 +317,7 @@ func (s *Service) Release() error {
 	if err := s.changeOnDisk(func(st *state) { st.Release = r }); err != nil {
 		return err
 	}
-	if err := mayLetGo(s.owner.Status().Machine.State); err != nil { // begun by hand while the card was written
+	if err := s.mayLetGo(); err != nil { // begun by hand while the card was written
 		s.insist(func(st *state) { st.Release = nil }) // Problem and the log tell about an error
 		return err
 	}
@@ -335,22 +327,31 @@ func (s *Service) Release() error {
 
 var errReleaseBrewing = ErrBusy.saying("The machine is brewing. Let go of it when it is done, or cancel first.")
 
-// mayLetGo says why a machine in this state must not be released: a Cancel could
-// not reach it afterwards.
+// mayLetGo says why the machine must not be released now: a Cancel could not
+// reach it afterwards. Without the link none can anyway, but the xBloom app
+// might, so then it may.
 //
 // Loading counts too. The harmless one after connecting is no obstacle, because
 // the owner hides it until a recipe has been sent on the connection. After that
 // it is a real load, or the echo of a session start, which is over in a second.
-func mayLetGo(st protocol.State) error {
-	switch st {
-	case protocol.AwaitingConfirm, protocol.Brewing, protocol.Paused:
+func (s *Service) mayLetGo() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	why := s.inTheWay() // it brings the activity up to date
+	st := s.owner.Status()
+	switch {
+	case s.activity != nil && s.activity.Outcome == Running:
 		return errReleaseBrewing
-	case protocol.Armed:
+	case st.Link != link.Connected:
+		return nil
+	case dangerous(st.Machine.State):
+		return errReleaseBrewing
+	case st.Machine.State == protocol.Armed:
 		return ErrNotReady.saying("A recipe is loaded on the machine. Cancel it first, then let go of the machine.")
-	case protocol.Loading:
+	case st.Machine.State == protocol.Loading:
 		return ErrNotReady.saying("The machine is loading a recipe. Try again in a few seconds, or cancel it first.")
 	}
-	return nil
+	return why
 }
 
 // Acquire ends a release, or tries to connect now if there is none. After an
