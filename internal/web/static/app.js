@@ -219,7 +219,8 @@ document.addEventListener('submit', async e => {
   if (form.dataset.sent) return;
   const stay = 'stay' in form.dataset, brew = form.matches('.consent');
   // The second half of a double tap, or a tap meant for what was there before,
-  // is not an answer to a question nobody can have read yet.
+  // is not an answer to a question nobody can have read yet. The Pi refuses one
+  // too (tooSoon).
   if (brew && performance.now() - asked < 600) return;
   const button = e.submitter || $('button', form);
   const body = new URLSearchParams(new FormData(form, e.submitter));

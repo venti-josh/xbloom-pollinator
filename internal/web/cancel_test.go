@@ -132,6 +132,7 @@ func TestCancelFromTheConfirmPageOneIsOn(t *testing.T) {
 			r.Fatal("the confirm page has no Cancel before the brew")
 		}
 		form := url.Values{"id": {"one"}, "token": {tokenField.FindStringSubmatch(page)[1]}, "confirmed": {"yes"}}
+		r.clock.Advance(tooSoon)
 		brew := r.begin(request("POST", "/brew", form))
 		r.clock.Advance(5 * time.Second)
 		if !brew.running() {

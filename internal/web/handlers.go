@@ -212,7 +212,9 @@ func (s *server) confirm(w http.ResponseWriter, r *http.Request) {
 	b := confirmView{Ready: status.Ready, Shown: status.Free}
 	var refused error
 	if b.Ready {
-		b.Token, refused = s.svc.BrewToken(id)
+		if b.Token, refused = s.svc.BrewToken(id); refused == nil {
+			s.asked.claim(b.Token, s.now())
+		}
 	}
 	e, ok := s.find(w, id)
 	if !ok {
@@ -237,6 +239,14 @@ type attempt struct {
 	shown bool // the core's activity, and so the status, tells how it went
 }
 
+// tooSoon is how long after the question came up a tap on Brew is no answer to
+// it, but the second half of a double tap on what was there before. The script
+// lets such a tap pass without a word; this is for a page without it, or before
+// it has loaded.
+const tooSoon = 600 * time.Millisecond
+
+var errTooSoon = errors.New("That tap came as the page opened, so nothing was started. Check the cup and the water, then tap Brew.")
+
 // brew passes a confirmed brew on to the core, once for each token. The same
 // form sent again, by a double tap or a reload, gets the answer to the first: it
 // waits for a brew that is being started and never starts another.
@@ -244,6 +254,10 @@ func (s *server) brew(w http.ResponseWriter, r *http.Request) {
 	id, token := r.PostForm.Get("id"), r.PostForm.Get("token")
 	if r.PostForm.Get("confirmed") != "yes" {
 		s.notBrewed(w, r, id, core.ErrNotConfirmed)
+		return
+	}
+	if at, ok := s.asked.get(token); ok && s.now().Sub(at) < tooSoon {
+		s.notBrewed(w, r, id, errTooSoon)
 		return
 	}
 	a, again := s.brews.claim(id+" "+token, &attempt{done: make(chan struct{})})

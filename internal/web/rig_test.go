@@ -279,8 +279,16 @@ func (r *rig) setState(code byte) {
 
 var tokenField = regexp.MustCompile(`name="token" value="([^"]+)"`)
 
-// consent opens the confirm step and fills it in.
+// consent opens the confirm step, reads it and fills it in.
 func (r *rig) consent(id string) url.Values {
+	r.Helper()
+	form := r.asked(id)
+	r.clock.Advance(tooSoon)
+	return form
+}
+
+// asked is what the confirm step sends if Brew is tapped at once.
+func (r *rig) asked(id string) url.Values {
 	r.Helper()
 	found := tokenField.FindStringSubmatch(r.get("/recipes/" + id + "/brew"))
 	if found == nil {

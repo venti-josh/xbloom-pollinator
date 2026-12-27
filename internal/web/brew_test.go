@@ -72,6 +72,33 @@ func TestReloadDoesNotBrewTwice(t *testing.T) {
 	})
 }
 
+// On a phone the Brew of the list and the one below the question overlap: the
+// second half of a double tap must not answer a question nobody has read.
+func TestTapRightAfterTheQuestionDoesNotBrew(t *testing.T) {
+	site(t, func(r *rig) {
+		form := r.asked("one")
+		r.clock.Advance(tooSoon - time.Millisecond)
+		page := r.follow("/brew", form)
+		r.wantNotice(page)
+		r.wantWords(page, "Cup and water in place?")
+		r.wantBrews(0)
+		if codes := len(r.m.Frames()); codes > 2 {
+			r.Errorf("%d frames were sent", codes) // the handshake is two
+		}
+
+		form.Set("token", tokenField.FindStringSubmatch(page)[1]) // the question starts over
+		r.wantNotice(r.follow("/brew", form))
+		r.wantBrews(0)
+
+		form = r.asked("one")
+		r.clock.Advance(tooSoon)
+		if to := r.post("/brew", form); to != "/" {
+			r.Errorf("sent to %s", to)
+		}
+		r.wantBrews(1)
+	})
+}
+
 // A double tap sends the form twice, and the browser shows the answer to the
 // second: it has to be about the brew that is starting.
 func TestDoubleTapBrewsOnce(t *testing.T) {

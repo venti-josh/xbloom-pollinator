@@ -45,7 +45,6 @@ button:hover, .button:hover { background: var(--press); }
 .brew { color: var(--go); }
 .danger, .danger:hover { background: light-dark(#c02b2b, #c53a3a); border-color: transparent; color: #fff; }
 button:disabled { cursor: default; }
-.consent button:disabled:not([aria-busy]) { background: var(--press); border-color: var(--edge); color: var(--quiet); filter: none; }
 .big { width: 100%; min-height: 60px; font-size: 19px; }
 [aria-busy=true] { opacity: .7; cursor: progress; }
 

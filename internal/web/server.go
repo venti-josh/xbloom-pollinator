@@ -88,6 +88,7 @@ type server struct {
 	notices shelf[notice]
 	drafts  shelf[*editor]
 	brews   shelf[*attempt]
+	asked   shelf[time.Time] // when each token's question was asked
 	created shelf[*creation]
 	imports shelf[[]share.Note]
 	past    past

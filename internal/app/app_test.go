@@ -197,6 +197,7 @@ func (r *rig) brew() (answer chan int) {
 	if code != 200 || token == nil {
 		r.t.Fatalf("no brew to confirm: %d %s", code, page)
 	}
+	time.Sleep(650 * time.Millisecond) // the page takes no tap before the question can be read
 	answer = make(chan int, 1)
 	go func() {
 		code, _ := r.do("POST", "/brew", "xbloom.local", url.Values{"id": {"example"}, "token": {token[1]}, "confirmed": {"yes"}})
