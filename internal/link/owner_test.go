@@ -1,0 +1,1074 @@
+package link_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/venti-josh/xbloom-pollinator/internal/fakemachine"
+	"github.com/venti-josh/xbloom-pollinator/internal/link"
+	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
+	"github.com/venti-josh/xbloom-pollinator/internal/recipe"
+)
+
+var start = time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
+
+// hooks lets a test stand between the owner and the fake machine.
+type hooks struct {
+	*fakemachine.Machine
+	connect    func(context.Context) error
+	write      func(context.Context, []byte) error
+	disconnect func() error
+}
+
+func (h *hooks) Connect(ctx context.Context) error {
+	if h.connect != nil {
+		return h.connect(ctx)
+	}
+	return h.Machine.Connect(ctx)
+}
+
+func (h *hooks) Write(ctx context.Context, b []byte) error {
+	if h.write != nil {
+		return h.write(ctx, b)
+	}
+	return h.Machine.Write(ctx, b)
+}
+
+func (h *hooks) Disconnect() error {
+	if h.disconnect != nil {
+		return h.disconnect()
+	}
+	return h.Machine.Disconnect()
+}
+
+type rig struct {
+	*testing.T
+	clock *fakemachine.Clock
+	m     *fakemachine.Machine
+	hooks *hooks
+	o     *link.Owner
+	stop  func() // ends Run and waits for it
+	rush  bool   // the clock does not wait for the owner to react
+}
+
+// owner runs test in a synctest bubble, which fails if a goroutine outlives
+// Run. Nothing has happened yet when test is called: Run starts with r.run.
+func owner(t *testing.T, test func(r *rig)) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		r := &rig{T: t, stop: func() {}}
+		r.clock = fakemachine.NewClock(start, func() {
+			if !r.rush {
+				synctest.Wait()
+			}
+		})
+		r.m = fakemachine.New(r.clock, t.Errorf)
+		r.hooks = &hooks{Machine: r.m}
+		r.o = link.NewOwner(r.hooks, r.clock)
+		test(r)
+		r.stop()
+	})
+}
+
+func (r *rig) run() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.o.Run(ctx); close(done) }()
+	r.stop = func() { cancel(); <-done }
+	synctest.Wait()
+}
+
+// connected runs the owner until it is connected.
+func (r *rig) connected() {
+	r.Helper()
+	r.run()
+	r.clock.Advance(3 * time.Second)
+	r.wantLink(link.Connected)
+}
+
+func (r *rig) wantLink(want link.LinkState) {
+	r.Helper()
+	synctest.Wait()
+	if got := r.o.Status(); got.Link != want {
+		r.Fatalf("link = %v (note %q), want %v", got.Link, got.Note, want)
+	}
+}
+
+type call struct {
+	t     *testing.T
+	event protocol.Event
+	err   error
+	done  chan struct{}
+}
+
+func (r *rig) send(ctx context.Context, steps []protocol.Step, wait func(protocol.Event) bool, timeout time.Duration) *call {
+	c := &call{t: r.T, done: make(chan struct{})}
+	go func() {
+		c.event, c.err = r.o.Send(ctx, steps, wait, timeout)
+		close(c.done)
+	}()
+	synctest.Wait()
+	return c
+}
+
+func (c *call) running() bool {
+	synctest.Wait()
+	select {
+	case <-c.done:
+		return false
+	default:
+		return true
+	}
+}
+
+func (c *call) want(err error) {
+	c.t.Helper()
+	if c.running() {
+		c.t.Fatal("Send has not returned")
+	}
+	if !errors.Is(c.err, err) {
+		c.t.Fatalf("Send = %v, want %v", c.err, err)
+	}
+}
+
+func state(want ...protocol.State) func(protocol.Event) bool {
+	return func(e protocol.Event) bool {
+		return e.Kind == protocol.KindState && slices.Contains(want, e.State)
+	}
+}
+
+func steps(frames ...[]byte) []protocol.Step {
+	var s []protocol.Step
+	for _, f := range frames {
+		s = append(s, protocol.Step{Frame: f})
+	}
+	return s
+}
+
+func example() recipe.Recipe {
+	return recipe.Recipe{
+		Name: "Example", DoseG: 15, Grind: 60, RPM: 120,
+		Pours: []recipe.Pour{
+			{VolumeML: 120, TempC: 92, Pattern: recipe.Spiral, PauseS: 45, FlowRate: 3},
+			{VolumeML: 120, TempC: 90, Pattern: recipe.Spiral, PauseS: 5, FlowRate: 3},
+		},
+	}
+}
+
+func (r *rig) loadSteps() []protocol.Step {
+	r.Helper()
+	s, err := protocol.LoadSteps(example())
+	if err != nil {
+		r.Fatal(err)
+	}
+	return s
+}
+
+func (r *rig) armed() {
+	r.Helper()
+	c := r.send(context.Background(), r.loadSteps(), state(protocol.Armed), protocol.ArmTimeout)
+	r.clock.Advance(5 * time.Second)
+	c.want(nil)
+}
+
+func (r *rig) count(frame []byte) int {
+	n := 0
+	for _, f := range r.m.Frames() {
+		if bytes.Equal(f.Frame, frame) {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *rig) wantFrames(want int, when string) {
+	r.Helper()
+	synctest.Wait()
+	if got := len(r.m.Frames()); got != want {
+		r.Errorf("%d frames received %s, want %d", got, when, want)
+	}
+}
+
+const handshake = 2 // frames the owner sends on a new connection
+
+func TestConnectedAfterTheHandshake(t *testing.T) {
+	owner(t, func(r *rig) {
+		if s := r.o.Status(); s.Link != link.Connecting || !s.Since.Equal(start) {
+			t.Errorf("before Run: %+v", s)
+		}
+		r.run()
+		r.clock.Advance(2400 * time.Millisecond)
+		r.wantLink(link.Connecting) // the machine still needs a moment
+		if _, err := r.o.Send(context.Background(), steps(protocol.Cancel()), nil, 0); !errors.Is(err, link.ErrNotConnected) {
+			t.Errorf("Send during the handshake = %v", err)
+		}
+		r.clock.Advance(100 * time.Millisecond)
+		r.wantLink(link.Connected)
+		s := r.o.Status()
+		if s.Machine.State != protocol.Idle || s.Machine.Raw != 1 || s.Machine.Firmware != "V12.0D.500" {
+			t.Errorf("machine = %+v", s.Machine)
+		}
+		if !s.Since.Equal(start.Add(2500 * time.Millisecond)) {
+			t.Errorf("since = %v", s.Since)
+		}
+		f := r.m.Frames()
+		if len(f) != handshake || !bytes.Equal(f[0].Frame, protocol.SessionStart()) || !bytes.Equal(f[1].Frame, protocol.StatusQuery()) {
+			t.Fatalf("frames = %x", f)
+		}
+		if gap := f[1].At.Sub(f[0].At); gap != 500*time.Millisecond {
+			t.Errorf("gap = %v, want 500ms", gap)
+		}
+	})
+}
+
+func TestNoNotificationIsNotConnected(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.m.Set(func(b *fakemachine.Behavior) { b.Mute = true })
+		var disconnects int
+		r.hooks.disconnect = func() error { disconnects++; return r.m.Disconnect() }
+		r.run()
+		r.clock.Advance(10 * time.Second)
+		r.wantLink(link.Connecting)
+		r.clock.Advance(time.Second)
+		r.wantLink(link.MachineOff)
+		if disconnects != 1 {
+			t.Errorf("%d disconnects, want 1", disconnects)
+		}
+		r.clock.Advance(time.Minute)
+		if n := len(r.m.Attempts()); n < 3 {
+			t.Errorf("%d attempts, want it to keep trying", n)
+		}
+		r.m.Set(func(b *fakemachine.Behavior) { b.Mute = false })
+		r.clock.Advance(2 * time.Minute)
+		r.wantLink(link.Connected)
+	})
+}
+
+func TestNoStateReportIsUnknown(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.m.Set(func(b *fakemachine.Behavior) { b.NoStateReport = true })
+		r.connected()
+		if s := r.o.Status().Machine.State; s != protocol.Unknown {
+			t.Errorf("state = %v, want Unknown", s)
+		}
+	})
+}
+
+func TestOffAtBootRetriesForever(t *testing.T) {
+	var logged bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	defer slog.SetDefault(old)
+	owner(t, func(r *rig) {
+		r.m.PowerOff()
+		r.run()
+		r.wantLink(link.Connecting) // the first attempt is still looking
+		r.clock.Advance(3 * 24 * time.Hour)
+		r.wantLink(link.MachineOff)
+		attempts := r.m.Attempts()
+		if len(attempts) < 1000 {
+			t.Fatalf("%d attempts in three days", len(attempts))
+		}
+		want := time.Second
+		for i := 1; i < len(attempts); i++ {
+			if gap := attempts[i].Began.Sub(attempts[i-1].Ended); gap != want {
+				t.Fatalf("gap %d = %v, want %v", i, gap, want)
+			}
+			want = min(2*want, time.Minute)
+		}
+		if since := r.o.Status().Since; !since.Equal(attempts[0].Ended) {
+			t.Errorf("since = %v, want the end of the first attempt", since)
+		}
+		r.wantFrames(0, "with the machine off")
+		if n := strings.Count(logged.String(), "\n"); n > 3 {
+			t.Errorf("%d log lines in three days:\n%s", n, logged.String())
+		}
+		r.m.PowerOn()
+		r.clock.Advance(time.Minute + 3*time.Second)
+		r.wantLink(link.Connected)
+	})
+}
+
+func TestLogAndErrorsHideTheAddress(t *testing.T) {
+	var logged bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	defer slog.SetDefault(old)
+	// Not a real address.
+	secrets := []string{"00:00:5E:00:53:01", "00_00_5E_00_53_01", "00005E00-5301-0000-0000-000000000000"}
+	leak := errors.New("no object " + strings.Join(secrets, " "))
+	owner(t, func(r *rig) {
+		r.hooks.connect = func(context.Context) error { return leak }
+		r.run()
+		r.wantLink(link.MachineOff)
+		r.hooks.connect = nil
+		r.clock.Advance(4 * time.Second)
+		r.wantLink(link.Connected)
+		r.hooks.write = func(context.Context, []byte) error { return leak }
+		c := r.send(context.Background(), steps(protocol.Cancel()), nil, 0)
+		c.want(leak)
+		r.hooks.write = nil
+		for _, s := range secrets {
+			if strings.Contains(c.err.Error(), s) || strings.Contains(logged.String(), s) {
+				t.Errorf("%s got out:\n%v\n%s", s, c.err, logged.String())
+			}
+		}
+		if !strings.Contains(logged.String(), "no object") {
+			t.Errorf("the reason was not logged:\n%s", logged.String())
+		}
+	})
+}
+
+func TestSendLoadsWithItsWaits(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		load := r.loadSteps()
+		began := r.clock.Now()
+		c := r.send(context.Background(), load, state(protocol.Armed), protocol.ArmTimeout)
+		r.clock.Advance(10 * time.Second)
+		c.want(nil)
+		if c.event.State != protocol.Armed || c.event.Raw != 0x1F {
+			t.Errorf("event = %+v", c.event)
+		}
+		at := began
+		for i, f := range r.m.Frames()[handshake:] {
+			if !bytes.Equal(f.Frame, load[i].Frame) || !f.At.Equal(at) {
+				t.Errorf("frame %d at %v, want %v", i, f.At.Sub(began), at.Sub(began))
+			}
+			at = at.Add(load[i].Wait)
+		}
+		if r.m.Starts() != 0 {
+			t.Error("a brew began")
+		}
+	})
+}
+
+func TestSendWithoutAWaitReturnsAfterTheLastPause(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		c := r.send(context.Background(), []protocol.Step{{Frame: protocol.SessionStart(), Wait: time.Second}}, nil, 0)
+		r.clock.Advance(999 * time.Millisecond)
+		if !c.running() {
+			t.Fatal("returned before the wait was over")
+		}
+		r.clock.Advance(time.Millisecond)
+		c.want(nil)
+	})
+}
+
+func TestSendIgnoresWhatCameBefore(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		for range 50 {
+			// The owner may not have read these when the call begins.
+			r.m.SetState(0x1D)
+			r.m.SetState(0x1F)
+			c := r.send(context.Background(), steps(protocol.SessionStart()), state(protocol.Armed), time.Second)
+			if !c.running() {
+				t.Fatal("an old event counted")
+			}
+			r.m.SetState(0x1F)
+			c.want(nil)
+		}
+	})
+}
+
+// An event that comes between two frames counts, and the frames after it are
+// still written.
+func TestSendFinishesItsFramesAfterTheEvent(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		c := r.send(context.Background(), []protocol.Step{
+			{Frame: protocol.SessionStart(), Wait: time.Second},
+			{Frame: protocol.SessionStart()},
+		}, state(protocol.PresetsSaved), time.Second)
+		r.m.SetState(0x25)
+		r.m.SetState(0x01)
+		if !c.running() {
+			t.Fatal("returned with a frame left")
+		}
+		r.clock.Advance(time.Second)
+		c.want(nil)
+		r.wantFrames(handshake+2, "in all")
+	})
+}
+
+func TestSendTimeout(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		c := r.send(context.Background(), []protocol.Step{
+			{Frame: protocol.SessionStart(), Wait: 5 * time.Second},
+			{Frame: protocol.SessionStart()},
+		}, state(protocol.Armed), 2*time.Second)
+		r.clock.Advance(6999 * time.Millisecond) // it starts at the last frame
+		if !c.running() {
+			t.Fatal("timed out early")
+		}
+		r.clock.Advance(time.Millisecond)
+		c.want(link.ErrTimeout)
+		r.clock.Advance(time.Hour)
+		r.wantFrames(handshake+2, "after the timeout")
+		r.wantLink(link.Connected)
+	})
+}
+
+func TestSendOneAtATime(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		a := r.send(context.Background(), []protocol.Step{
+			{Frame: protocol.SessionStart(), Wait: time.Second}, {Frame: protocol.SessionStart()},
+		}, nil, 0)
+		b := r.send(context.Background(), steps(protocol.Cancel()), nil, 0)
+		r.wantFrames(handshake+1, "while the first Send waits")
+		// A Send that gives up in the queue is never written.
+		ctx, cancel := context.WithCancel(context.Background())
+		c := r.send(ctx, steps(protocol.Commit()), nil, 0)
+		cancel()
+		c.want(context.Canceled)
+		r.clock.Advance(time.Second)
+		a.want(nil)
+		b.want(nil)
+		f := r.m.Frames()
+		if len(f) != handshake+3 || !bytes.Equal(f[len(f)-1].Frame, protocol.Cancel()) {
+			t.Errorf("frames = %x", f)
+		}
+	})
+}
+
+func TestCancelBetweenTwoFrames(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		ctx, cancel := context.WithCancel(context.Background())
+		c := r.send(ctx, []protocol.Step{
+			{Frame: protocol.SessionStart(), Wait: time.Second}, {Frame: protocol.Commit()},
+		}, state(protocol.Brewing), time.Second)
+		r.clock.Advance(500 * time.Millisecond)
+		cancel()
+		c.want(context.Canceled) // with no time passing
+		next := r.send(context.Background(), steps(protocol.Cancel()), nil, 0)
+		next.want(nil) // straight away
+		r.clock.Advance(time.Hour)
+		if r.count(protocol.Commit()) != 0 {
+			t.Error("a frame was written after Send returned")
+		}
+	})
+}
+
+// The wait between frames ending at the moment ctx does must not let a frame
+// through.
+func TestCancelAtTheMomentOfTheNextFrame(t *testing.T) {
+	for range 50 {
+		owner(t, func(r *rig) {
+			r.connected()
+			r.hooks.write = func(ctx context.Context, b []byte) error {
+				if bytes.Equal(b, protocol.Commit()) {
+					t.Error("a frame was written after ctx had ended")
+				}
+				return r.m.Write(ctx, b)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			c := r.send(ctx, []protocol.Step{
+				{Frame: protocol.SessionStart(), Wait: time.Second}, {Frame: protocol.Commit()},
+			}, nil, 0)
+			r.rush = true
+			cancel()
+			r.clock.Advance(time.Second)
+			r.rush = false
+			c.want(context.Canceled)
+		})
+	}
+}
+
+func TestCancelWhileWaitingForTheEvent(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		ctx, cancel := context.WithCancel(context.Background())
+		c := r.send(ctx, steps(protocol.SessionStart()), state(protocol.Armed), time.Hour)
+		cancel()
+		c.want(context.Canceled)
+	})
+}
+
+// slowContext is one whose end reaches the contexts made from it a moment
+// later, as can happen with any.
+type slowContext struct {
+	context.Context
+	done chan struct{}
+}
+
+func (c slowContext) Done() <-chan struct{} { return c.done }
+
+func (c slowContext) Err() error {
+	select {
+	case <-c.done:
+		return context.Canceled
+	default:
+		return nil
+	}
+}
+
+func TestCancelIsNeverTakenForSuccess(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		for range 500 {
+			ctx := slowContext{context.Background(), make(chan struct{})}
+			c := r.send(ctx, steps(protocol.SessionStart()), state(protocol.Armed), time.Hour)
+			close(ctx.done)
+			c.want(context.Canceled)
+		}
+	})
+}
+
+func TestCancelDuringAWrite(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		blocked := make(chan struct{})
+		writing := 0
+		r.hooks.write = func(ctx context.Context, b []byte) error {
+			writing++
+			if writing > 1 {
+				t.Error("two writes at once")
+			}
+			<-blocked // takes no notice of ctx
+			writing--
+			return r.m.Write(context.WithoutCancel(ctx), b)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		c := r.send(ctx, steps(protocol.SessionStart(), protocol.Commit()), nil, 0)
+		cancel()
+		c.want(context.Canceled)
+		next := r.send(context.Background(), steps(protocol.Cancel()), nil, 0)
+		if !next.running() {
+			t.Fatal("wrote while the last write was still going")
+		}
+		close(blocked)
+		next.want(nil)
+		if r.count(protocol.Commit()) != 0 {
+			t.Error("a frame was written after Send returned")
+		}
+	})
+}
+
+func TestWriteThatNeverReturnsIsALostLink(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		blocked := make(chan struct{})
+		r.hooks.write = func(context.Context, []byte) error { <-blocked; return errors.New("too late") }
+		c := r.send(context.Background(), steps(protocol.SessionStart()), nil, 0)
+		r.clock.Advance(30 * time.Second)
+		c.want(link.ErrLinkLost)
+		r.wantLink(link.MachineOff)
+		r.clock.Advance(time.Hour)
+		if len(r.m.Attempts()) != 1 {
+			t.Error("connected again with an old write still going")
+		}
+		r.hooks.write = nil
+		close(blocked)
+		r.clock.Advance(time.Minute)
+		r.wantLink(link.Connected)
+	})
+}
+
+func TestFailedWriteEndsTheSend(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		r.m.FailNextWrite()
+		c := r.send(context.Background(), steps(protocol.SessionStart(), protocol.Commit()), nil, 0)
+		if c.running() || c.err == nil {
+			t.Fatal("the failure was not reported")
+		}
+		r.clock.Advance(time.Minute)
+		r.wantFrames(handshake, "after the failure")
+		r.wantLink(link.Connected)
+	})
+}
+
+func TestDropDuringSendReturnsLinkLost(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		r.armed()
+		before := len(r.m.Frames())
+		r.m.DropAfter(1)
+		c := r.send(context.Background(), []protocol.Step{
+			{Frame: protocol.Commit(), Wait: time.Second}, {Frame: protocol.Start()},
+		}, state(protocol.Brewing), time.Minute)
+		c.want(link.ErrLinkLost)
+		s := r.o.Status()
+		if s.Link != link.Connecting || s.Machine != (protocol.Event{}) || s.Note != "Link lost during brew" {
+			t.Errorf("status = %+v", s)
+		}
+		r.clock.Advance(time.Hour)
+		r.wantLink(link.Connected)
+		r.wantFrames(before+1+handshake, "after the reconnect")
+		if r.count(protocol.Commit()) != 1 || r.count(protocol.Start()) != 0 || r.m.Starts() != 1 {
+			t.Errorf("commit %d, start %d, brews %d", r.count(protocol.Commit()), r.count(protocol.Start()), r.m.Starts())
+		}
+	})
+}
+
+func TestNothingQueuedSurvivesADrop(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		a := r.send(context.Background(), steps(protocol.SessionStart()), state(protocol.Armed), time.Hour)
+		b := r.send(context.Background(), steps(protocol.Commit()), nil, 0)
+		r.m.DropLink()
+		a.want(link.ErrLinkLost)
+		b.want(link.ErrLinkLost)
+		r.clock.Advance(time.Hour)
+		if r.count(protocol.Commit()) != 0 {
+			t.Error("a queued frame was written")
+		}
+	})
+}
+
+func TestNoteAfterADrop(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		state byte
+		note  string
+	}{
+		{"idle", 0x01, ""},
+		{"armed", 0x1F, ""},
+		{"committed", 0x1E, "Link lost during brew"},
+		{"grinding", 0x22, "Link lost during brew"},
+		{"pouring", 0x3B, "Link lost during brew"},
+		{"done", 0x24, ""},
+		{"saving", 0x43, "Link lost while saving presets"},
+		{"saved", 0x25, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			owner(t, func(r *rig) {
+				r.connected()
+				r.m.SetState(c.state)
+				synctest.Wait()
+				r.m.DropLink()
+				synctest.Wait()
+				if got := r.o.Status().Note; got != c.note {
+					t.Fatalf("note = %q, want %q", got, c.note)
+				}
+				r.clock.Advance(time.Hour)
+				r.wantLink(link.Connected)
+				failed := r.send(context.Background(), steps(protocol.SessionStart()), state(protocol.Paused), 0)
+				failed.want(link.ErrTimeout)
+				if got := r.o.Status().Note; got != c.note {
+					t.Errorf("note = %q after a failed Send, want %q", got, c.note)
+				}
+				r.send(context.Background(), steps(protocol.SessionStart()), nil, 0).want(nil)
+				if got := r.o.Status().Note; got != "" {
+					t.Errorf("note = %q after a successful Send", got)
+				}
+			})
+		})
+	}
+}
+
+// The first preset has gone out but the machine has not said that it is saving.
+func TestNoteWhenPresetsWereJustWritten(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		frames, err := protocol.SavePresets(example(), example(), example())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.m.DropAfter(1)
+		r.send(context.Background(), steps(frames...), nil, 0).want(link.ErrLinkLost)
+		if got := r.o.Status().Note; got != "Link lost while saving presets" {
+			t.Errorf("note = %q", got)
+		}
+	})
+}
+
+func TestReleaseAndAcquire(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		r.o.Release(time.Time{})
+		r.wantLink(link.Released)
+		if s := r.o.Status(); !s.ReleasedUntil.IsZero() || s.Machine != (protocol.Event{}) {
+			t.Errorf("status = %+v", s)
+		}
+		if err := r.m.HoldByApp(true); err != nil {
+			t.Fatalf("the app cannot connect: %v", err)
+		}
+		attempts := len(r.m.Attempts())
+		r.clock.Advance(48 * time.Hour)
+		r.wantLink(link.Released)
+		if len(r.m.Attempts()) != attempts {
+			t.Error("tried to connect while released")
+		}
+		if _, err := r.o.Send(context.Background(), steps(protocol.Cancel()), nil, 0); !errors.Is(err, link.ErrNotConnected) {
+			t.Errorf("Send = %v", err)
+		}
+		r.m.HoldByApp(false)
+		r.o.Acquire()
+		r.wantLink(link.Connecting)
+		r.clock.Advance(3 * time.Second)
+		r.wantLink(link.Connected)
+	})
+}
+
+func TestReleaseUntil(t *testing.T) {
+	owner(t, func(r *rig) {
+		// Before Run, as after a restart.
+		until := start.Add(2 * time.Hour)
+		r.o.Release(until)
+		r.run()
+		r.wantLink(link.Released)
+		if s := r.o.Status(); !s.ReleasedUntil.Equal(until) {
+			t.Errorf("until = %v", s.ReleasedUntil)
+		}
+		r.clock.Advance(2*time.Hour - time.Second)
+		r.wantLink(link.Released)
+		if n := len(r.m.Attempts()); n != 0 {
+			t.Errorf("%d attempts while released", n)
+		}
+		r.clock.Advance(4 * time.Second)
+		r.wantLink(link.Connected)
+		if s := r.o.Status(); !s.ReleasedUntil.IsZero() {
+			t.Errorf("until = %v after it passed", s.ReleasedUntil)
+		}
+	})
+}
+
+func TestReleaseWhileTheMachineIsOff(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.m.PowerOff()
+		r.run()
+		r.clock.Advance(time.Hour)
+		r.o.Release(time.Time{})
+		r.wantLink(link.Released)
+		// Taking it back tries at once, not when an old pause is over.
+		r.m.PowerOn()
+		r.o.Acquire()
+		r.clock.Advance(3 * time.Second)
+		r.wantLink(link.Connected)
+	})
+}
+
+func TestReleaseDuringConnect(t *testing.T) {
+	owner(t, func(r *rig) {
+		var order []string
+		r.hooks.connect = func(ctx context.Context) error {
+			<-ctx.Done()
+			order = append(order, "connect cancelled")
+			return ctx.Err()
+		}
+		r.hooks.disconnect = func() error {
+			order = append(order, "disconnect")
+			return r.m.Disconnect()
+		}
+		r.run()
+		r.o.Release(time.Time{})
+		r.wantLink(link.Released)
+		if want := []string{"connect cancelled", "disconnect"}; !slices.Equal(order, want) {
+			t.Errorf("order = %v, want %v", order, want)
+		}
+	})
+}
+
+// Connect may succeed although it was being cancelled.
+func TestReleaseWinsOverAConnectThatSucceeds(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.hooks.connect = func(ctx context.Context) error {
+			<-ctx.Done()
+			return r.m.Connect(context.WithoutCancel(ctx))
+		}
+		r.run()
+		r.o.Release(time.Time{})
+		r.wantLink(link.Released)
+		r.wantFrames(0, "in all")
+		if err := r.m.HoldByApp(true); err != nil {
+			t.Errorf("still connected: %v", err)
+		}
+	})
+}
+
+func TestReleaseDuringSend(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		c := r.send(context.Background(), []protocol.Step{
+			{Frame: protocol.SessionStart(), Wait: time.Second}, {Frame: protocol.Commit()},
+		}, nil, 0)
+		r.o.Release(time.Time{})
+		synctest.Wait()
+		if c.running() || !errors.Is(c.err, link.ErrLinkLost) && !errors.Is(c.err, link.ErrNotConnected) {
+			t.Fatalf("Send = %v", c.err)
+		}
+		r.wantLink(link.Released)
+		r.clock.Advance(time.Hour)
+		if r.count(protocol.Commit()) != 0 {
+			t.Error("a frame was written after the release")
+		}
+	})
+}
+
+func TestReleaseWorksDuringABrew(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		r.m.SetState(0x10)
+		r.o.Release(time.Time{})
+		r.wantLink(link.Released)
+		if note := r.o.Status().Note; note != "" {
+			t.Errorf("note = %q, although the link was let go on purpose", note)
+		}
+	})
+}
+
+func TestReleaseIsReportedOnlyOnceLetGo(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		tries := 0
+		r.hooks.disconnect = func() error { tries++; return link.ErrTeardownTimeout }
+		r.o.Release(time.Time{})
+		r.wantLink(link.Releasing)
+		if note := r.o.Status().Note; !strings.Contains(note, "let go") {
+			t.Errorf("note = %q", note)
+		}
+		r.clock.Advance(10 * time.Minute)
+		r.wantLink(link.Releasing)
+		if tries < 5 {
+			t.Errorf("%d tries, want it to keep trying", tries)
+		}
+		r.hooks.disconnect = nil
+		r.clock.Advance(time.Minute)
+		r.wantLink(link.Released)
+		if note := r.o.Status().Note; note != "" {
+			t.Errorf("note = %q", note)
+		}
+	})
+}
+
+func TestAWeightKeepsTheState(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		r.m.SetState(0x0C)
+		r.m.Weigh(120, 80)
+		synctest.Wait()
+		s := r.o.Status().Machine
+		if s.State != protocol.Error || s.Raw != 0x0C || s.ErrorCode != 0x0C || s.WaterG != 120 || s.CoffeeG != 80 || s.Firmware == "" {
+			t.Errorf("machine = %+v", s)
+		}
+		r.m.SetState(0x01)
+		synctest.Wait()
+		s = r.o.Status().Machine
+		if s.State != protocol.Idle || s.ErrorCode != 0 || s.WaterG != 120 {
+			t.Errorf("machine = %+v", s)
+		}
+		r.m.PowerOff()
+		r.wantLink(link.Connecting)
+		if s := r.o.Status().Machine; s != (protocol.Event{}) {
+			t.Errorf("machine = %+v after the drop", s)
+		}
+	})
+}
+
+func TestSubscribersSeeEveryChangeInOrder(t *testing.T) {
+	owner(t, func(r *rig) {
+		updates, cancel := r.o.Subscribe()
+		var links []link.LinkState
+		var raws []byte
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for s := range updates {
+				if len(links) == 0 || links[len(links)-1] != s.Link {
+					links = append(links, s.Link)
+				}
+				if raw := s.Machine.Raw; len(raws) == 0 || raws[len(raws)-1] != raw {
+					raws = append(raws, raw)
+				}
+			}
+		}()
+		r.connected()
+		for _, raw := range []byte{0x1D, 0x1F, 0x1E, 0x22, 0x10, 0x24, 0x01} {
+			r.m.SetState(raw) // in a burst
+		}
+		synctest.Wait()
+		r.m.PowerOff()
+		r.clock.Advance(time.Minute)
+		r.o.Release(time.Time{})
+		synctest.Wait()
+		cancel()
+		cancel()
+		<-done
+		wantLinks := []link.LinkState{link.Connecting, link.Connected, link.Connecting, link.MachineOff, link.Releasing, link.Released}
+		if !slices.Equal(links, wantLinks) {
+			t.Errorf("links = %v, want %v", links, wantLinks)
+		}
+		wantRaws := []byte{0, 0x01, 0x1D, 0x1F, 0x1E, 0x22, 0x10, 0x24, 0x01, 0}
+		if !slices.Equal(raws, wantRaws) {
+			t.Errorf("states = % x, want % x", raws, wantRaws)
+		}
+	})
+}
+
+func TestWeightsAreThinnedOut(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		updates, cancel := r.o.Subscribe()
+		defer cancel()
+		var got []float64
+		go func() {
+			for s := range updates {
+				got = append(got, s.Machine.WaterG)
+			}
+		}()
+		for i := range 100 { // ten seconds of them
+			r.m.Weigh(float64(i+1), 0)
+			r.clock.Advance(100 * time.Millisecond)
+		}
+		r.clock.Advance(time.Second)
+		if len(got) < 20 || len(got) > 55 {
+			t.Errorf("%d updates in ten seconds", len(got))
+		}
+		if got[len(got)-1] != 100 {
+			t.Errorf("last = %v, want the final weight", got[len(got)-1])
+		}
+	})
+}
+
+func TestAnAbandonedSubscriberIsCutOff(t *testing.T) {
+	owner(t, func(r *rig) {
+		abandoned, cancel := r.o.Subscribe()
+		r.connected()
+		for i := range 5000 {
+			r.m.Weigh(float64(i%100), 0)
+			r.m.SetState([]byte{0x10, 0x23}[i%2])
+			synctest.Wait()
+		}
+		if s := r.o.Status(); s.Machine.Raw != 0x23 {
+			t.Errorf("the owner fell behind: %+v", s.Machine)
+		}
+		// What it did get is complete up to where it ends.
+		n := 0
+		var last link.Status
+		for s := range abandoned {
+			if n++; n > 10 && s.Machine.Raw == last.Machine.Raw {
+				t.Errorf("a change is missing at update %d", n)
+			}
+			last = s
+		}
+		if n == 0 || n > 200 {
+			t.Errorf("%d updates were kept", n)
+		}
+		cancel()
+		fresh, cancel := r.o.Subscribe()
+		defer cancel()
+		if s := <-fresh; s != r.o.Status() {
+			t.Errorf("first update = %+v, want the current status", s)
+		}
+	})
+}
+
+func TestRunDisconnectsWhenItEnds(t *testing.T) {
+	owner(t, func(r *rig) {
+		updates, _ := r.o.Subscribe()
+		r.connected()
+		c := r.send(context.Background(), steps(protocol.SessionStart()), state(protocol.Armed), time.Hour)
+		r.stop()
+		if c.running() || c.err == nil {
+			t.Fatal("Send outlived Run")
+		}
+		if err := r.m.HoldByApp(true); err != nil {
+			t.Errorf("still connected: %v", err)
+		}
+		for range updates { // until it is closed
+		}
+		if _, open := <-first(r.o.Subscribe()); open {
+			t.Error("Subscribe after Run gave an open channel")
+		}
+		if _, err := r.o.Send(context.Background(), nil, nil, 0); !errors.Is(err, link.ErrNotConnected) {
+			t.Errorf("Send = %v", err)
+		}
+		r.wantLink(link.Released)
+	})
+}
+
+func first[A, B any](a A, _ B) A { return a }
+
+func TestRunEndsDuringConnectAndDuringAPause(t *testing.T) {
+	for _, d := range []time.Duration{0, 30 * time.Second} {
+		owner(t, func(r *rig) {
+			r.m.PowerOff()
+			r.run()
+			r.clock.Advance(d)
+			r.stop()
+		})
+	}
+}
+
+func TestReleaseGoesStraightToReleasing(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		updates, cancel := r.o.Subscribe()
+		r.o.Release(time.Time{})
+		synctest.Wait()
+		cancel()
+		var links []link.LinkState
+		for s := range updates {
+			links = append(links, s.Link)
+		}
+		if want := []link.LinkState{link.Connected, link.Releasing, link.Released}; !slices.Equal(links, want) {
+			t.Errorf("links = %v, want %v", links, want)
+		}
+	})
+}
+
+func TestRunEndsWithAWriteThatNeverReturns(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		blocked := make(chan struct{})
+		r.hooks.write = func(context.Context, []byte) error { <-blocked; return nil }
+		r.send(context.Background(), steps(protocol.SessionStart()), nil, 0)
+		stopped := make(chan struct{})
+		go func() { r.stop(); close(stopped) }()
+		r.clock.Advance(10 * time.Second)
+		<-stopped
+		close(blocked)
+	})
+}
+
+// With the real clock, whose time a synctest bubble runs by itself.
+func TestSystemClock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := fakemachine.New(link.SystemClock(), t.Errorf)
+		o := link.NewOwner(m, link.SystemClock())
+		ctx, cancel := context.WithCancel(context.Background())
+		go m.Run(ctx)
+		go o.Run(ctx)
+		time.Sleep(3 * time.Second)
+		load, err := protocol.LoadSteps(example())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := o.Send(ctx, load, state(protocol.Armed), protocol.ArmTimeout); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := o.Send(ctx, steps(protocol.Commit()), state(protocol.Brewing), 8*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Second)
+		if s := o.Status().Machine; s.State != protocol.Brewing || s.WaterG < 50 {
+			t.Errorf("machine = %+v, want it pouring", s)
+		}
+		if _, err := o.Send(ctx, nil, state(protocol.Done), time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+	})
+}
+
+func TestRunEndsWhenDisconnectFails(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		r.hooks.disconnect = func() error { return link.ErrTeardownTimeout }
+		r.stop()
+		r.wantLink(link.Releasing)
+	})
+}

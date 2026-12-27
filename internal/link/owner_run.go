@@ -1,0 +1,528 @@
+package link
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
+)
+
+// phase is what the transport is being asked to do.
+type phase int
+
+const (
+	resting       phase = iota // no connection; perhaps pausing before the next try
+	connecting                 // Connect is running
+	up                         // connected; at first in the handshake
+	disconnecting              // Disconnect is running
+)
+
+// runner is the state of Run, touched by its goroutine only. That goroutine
+// never blocks: the transport's calls run in goroutines of their own, one of
+// each kind at most, and report on a channel.
+type runner struct {
+	*Owner
+	phase    phase
+	want     want
+	quitting bool
+	letGo    bool // Disconnect has succeeded since the last attempt
+	gaveUp   bool // Disconnect has failed while quitting
+
+	connected     chan error // from Connect
+	cancelConnect context.CancelFunc
+	disconnected  chan error // from Disconnect
+	notifications <-chan []byte
+
+	active *request
+	queue  []*request
+
+	wrote   chan error // from Write; nil when none is running
+	writing *request   // whose frame that is; it may have ended since
+
+	pause time.Duration // the latest between attempts
+
+	retry, untilAlarm, connectAlarm alarm
+	writeAlarm, gap, deadline       alarm
+	weightAlarm                     alarm
+	weighed                         bool // weights not published yet
+
+	// The note to leave if the link goes now: by the machine's last state, and
+	// by a frame sent that it has not answered with one.
+	stateNote, sentNote string
+	lostNote, heldNote  string // the parts of Status.Note
+}
+
+// Run keeps the link until ctx ends. Then it disconnects and returns, with
+// nothing left running unless the Bluetooth stack hangs. Call it once.
+func (o *Owner) Run(ctx context.Context) {
+	r := &runner{Owner: o}
+	for _, a := range []*alarm{&r.retry, &r.untilAlarm, &r.connectAlarm, &r.writeAlarm, &r.gap, &r.deadline, &r.weightAlarm} {
+		a.clock = o.clock
+		defer a.stop()
+	}
+	defer func() {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		for c := range o.subscribers {
+			o.cut(c)
+		}
+		o.subscribers = nil
+		close(o.stopped)
+	}()
+
+	for {
+		if ctx.Err() != nil && !r.quitting {
+			r.quitting = true
+			r.retry.stop()
+		}
+		if r.steer(ctx) {
+			return
+		}
+		r.pump()
+
+		quit := ctx.Done()
+		if r.quitting {
+			quit = nil
+		}
+		select {
+		case <-quit:
+		case <-o.wake:
+		case err := <-r.connected:
+			r.onConnected(err)
+		case err := <-r.disconnected:
+			r.onDisconnected(err)
+		case b, open := <-r.notifications:
+			if open {
+				r.onPacket(b)
+			} else {
+				r.lost()
+			}
+		case err := <-r.wrote:
+			r.onWrote(err)
+		case q := <-o.sends:
+			if r.phase == up && o.Status().Link == Connected {
+				r.queue = append(r.queue, q)
+			} else {
+				q.end(protocol.Event{}, ErrNotConnected)
+			}
+		case q := <-o.cancels:
+			r.drop(q)
+		case <-r.retry.C():
+			r.retry.stop()
+		case <-r.untilAlarm.C():
+			r.untilAlarm.stop()
+		case <-r.connectAlarm.C():
+			r.connectAlarm.stop()
+			r.cancelConnect()
+		case <-r.writeAlarm.C():
+			r.writeAlarm.stop()
+			if r.phase == up {
+				r.hangUp(errors.New("a write did not finish"))
+			}
+		case <-r.gap.C():
+			r.gap.stop()
+		case <-r.deadline.C():
+			r.deadline.stop()
+			// The answer may be here already, not read yet.
+			if r.drain() && !r.active.matched {
+				r.finish(ErrTimeout)
+			}
+		case <-r.weightAlarm.C():
+			r.weightAlarm.stop()
+			r.publish()
+		}
+	}
+}
+
+// steer starts whatever leads from the present phase to what is wanted. It
+// reports true when Run is over.
+func (r *runner) steer(ctx context.Context) bool {
+	w := r.wanted()
+	if w.asked != r.want.asked { // start afresh, without the old pause
+		r.retry.stop()
+		r.pause = 0
+	}
+	r.want = w
+	if r.quitting {
+		w = want{released: true}
+	}
+	if w.released {
+		r.untilAlarm.stop()
+		if !w.until.IsZero() {
+			r.untilAlarm.set(min(w.until.Sub(r.clock.Now()), releaseCheck))
+		}
+		if r.phase == connecting {
+			r.cancelConnect() // Disconnect follows when Connect has returned
+		}
+		if r.phase == up {
+			r.abandon(Releasing)
+			r.disconnect()
+		}
+		if r.phase == resting && !r.letGo && !r.gaveUp && !r.retry.on() {
+			r.disconnect()
+		}
+		r.update(func(s *Status) {
+			s.Link, s.ReleasedUntil = Releasing, w.until
+			if r.phase == resting && r.letGo {
+				s.Link = Released
+			}
+			s.Note = r.note()
+		})
+		written := r.wrote == nil || !r.writeAlarm.on() // or it never will be
+		return r.quitting && r.phase == resting && (r.letGo || r.gaveUp) && written
+	}
+
+	r.untilAlarm.stop()
+	r.heldNote = ""
+	r.update(func(s *Status) {
+		if s.Link == Released || s.Link == Releasing {
+			s.Link = Connecting
+		}
+		s.ReleasedUntil, s.Note = time.Time{}, r.note()
+	})
+	// An old write that is still going must not land on a new connection.
+	if r.phase == resting && !r.retry.on() && r.wrote == nil {
+		r.connect(ctx)
+	}
+	return false
+}
+
+func (r *runner) note() string {
+	if r.heldNote != "" {
+		return r.heldNote
+	}
+	return r.lostNote
+}
+
+func (r *runner) connect(ctx context.Context) {
+	r.phase, r.letGo = connecting, false
+	ctx, r.cancelConnect = context.WithCancel(ctx)
+	r.connectAlarm.set(connectLimit)
+	result := make(chan error, 1)
+	r.connected = result
+	go func() { result <- r.transport.Connect(ctx) }()
+}
+
+func (r *runner) disconnect() {
+	r.phase = disconnecting
+	result := make(chan error, 1)
+	r.disconnected = result
+	go func() { result <- r.transport.Disconnect() }()
+}
+
+func (r *runner) onConnected(err error) {
+	r.connected = nil
+	r.cancelConnect()
+	r.connectAlarm.stop()
+	if err != nil {
+		r.phase = resting
+		r.failed(err)
+		return
+	}
+	r.phase, r.notifications = up, r.transport.Notifications()
+	// The pauses of docs/protocol.md, "Loading a recipe". The second is kept
+	// even if the machine answers sooner, so that whatever is sent first on a
+	// new connection is not rushed.
+	r.active = newRequest(context.Background(), []protocol.Step{
+		{Frame: protocol.SessionStart(), Wait: 500 * time.Millisecond},
+		{Frame: protocol.StatusQuery(), Wait: 2 * time.Second},
+	}, func(protocol.Event) bool { return true }, answerLimit)
+	r.active.handshake = true
+}
+
+// failed records an attempt that did not lead to a connection.
+func (r *runner) failed(err error) {
+	if r.want.released || r.quitting {
+		return
+	}
+	if r.Status().Link != MachineOff {
+		r.log.Info("link", "state", MachineOff.String(), "reason", privateError{err})
+	}
+	r.update(func(s *Status) { s.Link = MachineOff })
+	r.tryLater()
+}
+
+func (r *runner) tryLater() {
+	r.pause = min(max(2*r.pause, firstPause), longestPause)
+	r.retry.set(r.pause)
+}
+
+func (r *runner) onDisconnected(err error) {
+	r.phase, r.disconnected = resting, nil
+	r.letGo = err == nil
+	if err == nil {
+		r.heldNote = ""
+	} else if r.heldNote == "" {
+		r.log.Warn("link: could not disconnect", "reason", privateError{err})
+	}
+	switch {
+	case r.quitting:
+		r.gaveUp = err != nil
+	case r.want.released && err != nil:
+		r.heldNote = NoteHeld
+		r.tryLater()
+	case !r.want.released:
+		r.tryLater()
+	}
+}
+
+// abandon forgets the connection and everything that was to be sent on it. The
+// status changes in one step, and before any Send returns.
+func (r *runner) abandon(next LinkState) {
+	r.update(func(s *Status) { s.Link, s.Machine, s.Note = next, protocol.Event{}, r.note() })
+	if r.active != nil {
+		r.active.end(protocol.Event{}, ErrLinkLost)
+	}
+	for _, q := range r.queue {
+		q.end(protocol.Event{}, ErrLinkLost)
+	}
+	r.active, r.queue, r.notifications = nil, nil, nil
+	r.gap.stop()
+	r.deadline.stop()
+	r.weightAlarm.stop()
+	r.weighed = false
+	r.stateNote, r.sentNote = "", ""
+}
+
+// remember keeps the note if the link has gone at a bad moment.
+func (r *runner) remember() {
+	if r.stateNote != "" {
+		r.lostNote = r.stateNote
+	} else if r.sentNote != "" {
+		r.lostNote = r.sentNote
+	}
+}
+
+// lost handles a connection that has gone by itself.
+func (r *runner) lost() {
+	r.phase = resting
+	r.remember()
+	if was := r.Status().Link; was == Connected {
+		r.abandon(Connecting)
+	} else {
+		r.abandon(was)
+		r.failed(errors.New("the link dropped before the machine answered"))
+	}
+}
+
+// hangUp gives up a connection that is there but of no use.
+func (r *runner) hangUp(reason error) {
+	if r.Status().Link != MachineOff {
+		r.log.Info("link", "state", MachineOff.String(), "reason", privateError{reason})
+	}
+	r.remember()
+	r.abandon(MachineOff)
+	r.disconnect()
+}
+
+func (r *runner) onPacket(b []byte) {
+	for _, frame := range protocol.Split(b) {
+		if e, ok := protocol.ParseNotification(frame); ok {
+			r.onEvent(e)
+		}
+	}
+}
+
+func (r *runner) onEvent(e protocol.Event) {
+	if e.Kind == protocol.KindState {
+		r.onState(e.State)
+	}
+	weighed := r.update(func(s *Status) {
+		switch e.Kind {
+		case protocol.KindState:
+			s.Machine.State, s.Machine.Raw, s.Machine.ErrorCode = e.State, e.Raw, e.ErrorCode
+		case protocol.KindWaterWeight:
+			s.Machine.WaterG = e.WaterG
+		case protocol.KindCupWeight:
+			s.Machine.CoffeeG = e.CoffeeG
+		case protocol.KindMachineInfo:
+			if e.Firmware != "" {
+				s.Machine.Firmware = e.Firmware
+			}
+		}
+	})
+	if weighed {
+		r.weighed = true
+		if !r.weightAlarm.on() {
+			r.publish()
+		}
+	}
+	// The one place where wait is asked. The request ends in pump, when its
+	// frames are out.
+	if q := r.active; q != nil && q.wait != nil && !q.matched && q.wait(e) {
+		q.matched, q.event = true, e
+	}
+}
+
+// publish passes on new weights, and holds back the next for a moment.
+func (r *runner) publish() {
+	if r.weighed {
+		r.weighed = false
+		r.publishWeights()
+		r.weightAlarm.set(weightInterval)
+	}
+}
+
+func (r *runner) onState(s protocol.State) {
+	switch s {
+	case protocol.AwaitingConfirm, protocol.Brewing:
+		r.stateNote = NoteBrew
+	case protocol.SavingPresets:
+		r.stateNote = NotePresets
+	default:
+		r.stateNote = ""
+	}
+	// A state from just before the frame does not answer it.
+	if !(r.sentNote == NoteBrew && s == protocol.Armed || r.sentNote == NotePresets && s == protocol.Idle) {
+		r.sentNote = ""
+	}
+}
+
+// sentNoteFor is the note to leave if the link goes right after frame.
+func sentNoteFor(frame []byte) string {
+	const commit, preset = 0x1F42, 0x2CF6 // docs/protocol.md, "Commands"
+	f, err := protocol.Decode(frame)
+	switch {
+	case err != nil:
+	case f.Cmd == commit:
+		return NoteBrew
+	case f.Cmd == preset:
+		return NotePresets
+	}
+	return ""
+}
+
+// drain handles the notifications that have arrived, and reports false if the
+// connection has ended; Run finds that out for itself next.
+func (r *runner) drain() bool {
+	for {
+		select {
+		case b, open := <-r.notifications:
+			if !open {
+				return false
+			}
+			r.onPacket(b)
+		default:
+			return true
+		}
+	}
+}
+
+// pump takes the active request as far as it can go without waiting.
+func (r *runner) pump() {
+	for r.phase == up {
+		if r.active == nil {
+			// What came before a request's turn is not for it.
+			if len(r.queue) == 0 || !r.drain() {
+				return
+			}
+			r.active, r.queue = r.queue[0], r.queue[1:]
+		}
+		q := r.active
+		switch {
+		case q.caller.Err() != nil:
+			r.finish(q.caller.Err())
+		case r.wrote != nil || r.gap.on():
+			return
+		case q.next < len(q.steps):
+			if r.drain() {
+				r.write(q)
+			}
+			return
+		case q.wait == nil || q.matched:
+			r.finish(nil)
+		case !q.timing:
+			q.timing = true
+			r.deadline.set(q.timeout)
+			return
+		default:
+			return
+		}
+	}
+}
+
+func (r *runner) write(q *request) {
+	frame := q.steps[q.next].Frame
+	q.next++
+	if note := sentNoteFor(frame); note != "" {
+		r.sentNote = note
+	}
+	result := make(chan error, 1)
+	r.wrote, r.writing = result, q
+	r.writeAlarm.set(writeLimit)
+	go func() { result <- r.transport.Write(q.ctx, frame) }()
+}
+
+func (r *runner) onWrote(err error) {
+	q := r.writing
+	r.wrote, r.writing = nil, nil
+	r.writeAlarm.stop()
+	if r.phase != up || q != r.active {
+		return
+	}
+	switch {
+	case err == nil:
+		if wait := q.steps[q.next-1].Wait; wait > 0 {
+			r.gap.set(wait)
+		}
+		if q.next == len(q.steps) && q.wait != nil {
+			q.timing = true
+			r.deadline.set(q.timeout)
+		}
+	case errors.Is(err, ErrNotConnected):
+		// The transport knows before the notifications have ended.
+		r.drain()
+		r.lost()
+	case q.caller.Err() != nil:
+		r.finish(q.caller.Err())
+	default:
+		r.sentNote = ""
+		r.finish(fmt.Errorf("link: frame %d of %d was not sent: %w", q.next, len(q.steps), privateError{err}))
+	}
+}
+
+// drop ends a request whose context has ended.
+func (r *runner) drop(q *request) {
+	if q == r.active {
+		r.finish(q.caller.Err())
+		return
+	}
+	for i := range r.queue {
+		if r.queue[i] == q {
+			r.queue = append(r.queue[:i:i], r.queue[i+1:]...)
+			q.end(protocol.Event{}, q.caller.Err())
+			return
+		}
+	}
+}
+
+// finish ends the active request.
+func (r *runner) finish(err error) {
+	q := r.active
+	r.active = nil
+	r.gap.stop()
+	r.deadline.stop()
+	switch {
+	case !q.handshake && err == nil:
+		r.lostNote = ""
+		r.update(func(s *Status) { s.Note = r.note() })
+	case q.handshake && err == nil:
+		r.pause = 0
+		r.update(func(s *Status) { s.Link = Connected })
+	case q.handshake:
+		r.hangUp(err)
+	}
+	if err == nil {
+		q.end(q.event, nil)
+	} else {
+		q.end(protocol.Event{}, err)
+	}
+}
+
+func (q *request) end(e protocol.Event, err error) {
+	q.event, q.err = e, err
+	q.cancel()
+	close(q.done)
+}
