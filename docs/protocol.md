@@ -14,7 +14,7 @@ every fact names where it came from.
 |-----|--------|
 | **[B]** | <https://github.com/Janczykkkko/xbloom-ble> (read at commit `1ce4110`). The file is named after the tag, for example [B protocol.py]. |
 | **[A]** | <https://github.com/matthewnitschke/xbloom-api-doc> (read at commit `82fe6d8`). Example: [A command-frame.md]. |
-| **[M]** | Measured by this project on its own machine. |
+| **[M]** | Measured by this project on its own machine: firmware `V12.0D.500`, from a macOS host, 2026-12-26. Logs are in [captures/](captures/); **[M, unpublished log]** marks what rests on a log that is not there. |
 
 [A] also relays facts from <https://github.com/fhenwood/PyBloom> (marked
 "PyBloom" below), and [B]'s cloud code says it follows
@@ -29,8 +29,9 @@ Every example frame is labelled:
 - **computed**: built by us from the documented layout and checksum. No one has
   shown the machine accepting these exact bytes.
 
-Firmware: [B] and [A] report testing on `V12.0D.500` only. This project has not
-yet verified anything on a machine of its own.
+Firmware: [B] and [A] report testing on `V12.0D.500` only, and that is also the
+one firmware this project has measured. What carries no [M] has not been checked
+here.
 
 Captures added to this repository must have the machine's serial number and
 Bluetooth address removed.
@@ -46,13 +47,18 @@ Bluetooth address removed.
 | `ffe2`, notifications (machine sends) | `0000ffe2-0000-1000-8000-00805f9b34fb` |
 | `ffe3`, auxiliary notify, never decoded | `0000ffe3-0000-1000-8000-00805f9b34fb` |
 
-- The machine advertises the service UUID, and its name starts with `XBLOOM`.
+- The machine advertises the service UUID. [B] and [A] say its name starts with
+  `XBLOOM`; the name ours advertised to macOS did not [M, unpublished log]. Find it by the service
+  UUID.
 - No pairing or PIN.
 - `ffe1` takes **write without response** only; [B README.md] says a write with
   response is rejected.
 - The machine accepts **one** Bluetooth connection. The official app must be
   closed, or its Bluetooth off.
 - Order: scan, connect, subscribe to `ffe2`, write to `ffe1`.
+- Connecting and subscribing take a second or two. [M, unpublished log]
+- The longest write without response the Mac allowed on this connection was 244
+  bytes, more than any frame in this file, so each frame goes in one write. [M]
 
 ## Frame layout
 
@@ -104,12 +110,13 @@ follows it (so data starts at offset 10).
 
 | Code | Seen as | Meaning | Data after the marker |
 |------|---------|---------|-----------------------|
-| same as a command written | `a6 1f`, `41 1f`, `42 1f`, ... | acknowledgement of that command | usually none |
+| same as a command written | `a6 1f`, `41 1f`, `42 1f`, ... | acknowledgement of that command | usually none; the status handshake's has 16 bytes, below |
 | `0x1F57` (8023) | `57 1f` | machine state | state byte, then `00 00 00` |
 | `0x9E4B` (40523) | `4b 9e` | water weight | float32, **milligrams** |
 | `0x5015` (20501) | `15 50` | cup (coffee) weight | float32, grams |
-| `0x9E49` (40521) | `49 9e` (inferred) | machine information | see below |
+| `0x9E49` (40521) | `49 9e` [M] | machine information | see below |
 | `0x2CF6` (11510) | `f6 2c` | a preset slot was received | marker is `0xC2`, not `0xC1` |
+| `0x1F4B` (8011) | `4b 1f` | unknown; seen once, just after connecting [M] | none |
 
 Points where the sources differ or are thin:
 
@@ -151,30 +158,69 @@ the last bytes `c2 d204`, and the checksum of this frame comes out as `d204`):
 580207f62c0c000000c2d204
 ```
 
+### Status handshake acknowledgement
+
+The machine acknowledges `0x1F56` with 16 data bytes. In every one seen, they
+are 13 zero bytes, `10`, `00`, and then a last byte that matched the machine
+state at the time: `0x41`, `0x1D` or `0x1F`. That the last byte *is* the state is
+our inference from those three values. In at least two of our runs no
+acknowledgement arrived: [captures/status.log](captures/status.log), and the run
+that tried code 11501. [M; the second log is unpublished, as is the one with the
+`0x1D` acknowledgement]
+
+```
+580207561f1c000000c1000000000000000000000000001000410373    at rest in Auto mode, captured [M]
+580207561f1c000000c10000000000000000000000000010001deaeb    during the brief 0x1D, captured [M, unpublished log]
+580207561f1c000000c10000000000000000000000000010001ff8c8    with a recipe armed, captured [M]
+```
+
 ### Machine information
 
-Data of `0x9E49`, offsets from the first byte after the marker. The machine
-sends it after the `0x1F56` handshake. [A machine-info.md]
+The data of `0x9E49`, offsets from the first byte after the marker. The machine
+sends it unasked shortly after the session starts; it can arrive before the
+`0x1F56` handshake is written. [M] ([captures/load-example.log](captures/load-example.log)
+shows when, with the data hidden.) ([A machine-info.md] says it follows the
+handshake.)
 
-No source quotes this frame's bytes: `49 9e` is our inference from the decimal
-code 40521. Until it has been seen, treat any notification whose first code byte
-is `0x49` as machine information when redacting.
+What our machine sent is 63 data bytes [M, unpublished log: everything this
+section says about the contents rests on it]:
+
+| Offset | Size | What was there |
+|--------|------|----------------|
+| 0 | 13 | serial number, text (**never log or commit it**) |
+| 13 | 6 | `ff ff ff ff ff ff`, where [A] puts a model name |
+| 19 | 10 | firmware version, text: `V12.0D.500` |
+| 29 | 34 | binary, see below |
+
+The 34 bytes from offset 29 are not decoded. They are deliberately not published,
+because they may identify the machine. The one value given here is at offsets 51
+to 54: `91 32 78 56`, which command 11511 takes for Auto mode, and the machine was
+in Auto mode. We infer that the frame reports the mode; it has not been seen in
+Pro mode.
+
+The layout the sources give, from [A machine-info.md], with 34 bytes as its
+minimum length. We have not seen it, and its fields after the firmware do not
+obviously fit what we did see:
 
 | Offset | Size | Field |
 |--------|------|-------|
-| 0 | 13 | serial number, text, NUL padded (**never log or commit it**) |
+| 0 | 13 | serial number, text, NUL padded |
 | 13 | 6 | model, text |
-| 19 | 10 | firmware version, text, for example `V12.0D.500` |
+| 19 | 10 | firmware version, text |
 | 33 | 1 | water level, 1 = ok |
 | 34 | 1 | system status |
 | 36 | 1 | water volume |
 
-[A] gives 34 bytes as the minimum length; bytes 29 to 32 and 35 are unexplained.
+When redacting, treat any notification whose first code byte is `0x49` as machine
+information, and hide the data of one that fits neither shape. In one that does,
+hide the serial number, the checksum, and every byte from offset 29 whose meaning
+is not known.
 
 ### Response codes
 
 From PyBloom via [A notification-frame.md]. They are command codes in the same
-16-bit space; which of them `V12.0D.500` really sends is unverified.
+16-bit space; which of them `V12.0D.500` really sends is unverified, apart from
+8023, 20501, 40521 and 40523, which we saw [M].
 
 | Codes | Meaning |
 |-------|---------|
@@ -222,6 +268,14 @@ The first data byte of a `0x1F57` notification. [B telemetry.py],
   differs between app captures and hardware runs. Treat all of them as such.
 - After `0x22` the machine can grind for about 20 s without sending any state.
   That is not a stall.
+- Resting in Auto mode, the machine reports `0x1D` and about a second later
+  `0x41`, shortly after a connection is made. In every capture these came after
+  the `0x1F56` handshake had been written, so they may be its answer; we have not
+  seen whether the machine sends them without one.
+  [captures/status.log](captures/status.log) shows `0x41` with no `0x1D`. That
+  `0x1D` is not a recipe being loaded. [M]
+- Connecting to a machine that had been left armed brought no state
+  notification in the few seconds before we cancelled. [M]
 
 ## Commands
 
@@ -297,6 +351,11 @@ brew.
 [B] paces the writes with these delays and does not wait for each
 acknowledgement.
 
+Measured with the example below [M]: it was accepted from Auto mode and armed
+less than 2 s after the dose frame was written, and each load frame was
+acknowledged in about 0.4 s. The armed recipe was still there after
+disconnecting and connecting again.
+
 **Mode.** [A]'s command line tool description says it switches to Pro mode
 before loading because Auto mode rejects writes with state `0x41`. Its code, and
 [B]'s loading code, send no mode switch. None is needed: a load sent in Auto
@@ -314,7 +373,8 @@ of the captured preset writes further down; the dose is ours.
 | 3 | 65 | 90 | spiral | no | 5 | (120) | 3.0 |
 | 4 | 55 | 90 | spiral | no | 5 | (120) | 3.0 |
 
-The load sequence for it, all **computed**:
+The load sequence for it, all **computed**; the machine accepted these bytes
+[M] ([captures/load-example.log](captures/load-example.log)):
 
 ```
 580101a41f1400000001b900000001000000bdd1
@@ -428,10 +488,21 @@ Cancel aborts a committed or running brew. Sent while the machine is armed, it i
 acknowledged and takes the machine back to its resting state, `0x41` in Auto
 mode. [M]
 
+```
+580207479e0c000000c1ef33    acknowledgement of cancel, captured [M]
+```
+
 ## Dial presets
 
 Three presets, A, B and C, brewed from the machine's dial. [B protocol.py],
 [B client.py], [A easy-mode-slots.md]
+
+On the machine there are three separate dials, one for each preset. Turning each
+one click both ways sent nothing over Bluetooth and, its owner saw, changed
+nothing on the screen [M]. Pressing the middle dial three times switches between
+Auto and Pro mode
+([The Basic Barista's set-up guide](https://thebasicbarista.com/blogs/article/how-to-set-up-the-xbloom-studio-guide);
+not tried by us).
 
 `0x2CF6` payload, type `0x02`:
 
@@ -485,12 +556,39 @@ Command codes near the preset commands:
 
 No other code in the 11500 range appears in either source.
 
-Other leads, none of which is known to carry preset data:
+### What we tried [M]
 
-- the information dump `0x9E49`, sent after the handshake, if it is longer than
-  the fields above;
-- notifications the machine sends when the dial is turned or a preset selected,
-  which no source describes;
+The logs for 11500, 11506, 11508 and 11513 are in [captures/](captures/), with
+reply data hidden. The reply data below, and that the other codes did nothing,
+rest on unpublished logs. [M, unpublished log]
+
+Every code from 11500 to 11520 except 11510 (writes a preset) and 11511
+(switches mode) was sent once, as type `0x02` with payload `01`, with the machine
+resting in Auto mode and empty. The state never changed.
+
+| Codes | Result |
+|-------|--------|
+| 11500, 11501, 11502, 11503, 11504, 11505, 11507, 11509, 11512, 11514, 11515, 11516, 11517, 11518, 11519, 11520 | nothing |
+| 11506 (`0x2CF2`) | acknowledged, marker `0xC2`, data `70 03 00 00` (880 as a u32) |
+| 11508 (`0x2CF4`) | acknowledged, marker `0xC2`, data `e8 03 00 00` (1000 as a u32) |
+| 11513 (`0x2CF9`) | not acknowledged; 0.45 s later one frame arrived with code `0x2D5D` (11613), 12 bytes long, whose checksum did not match. Its data byte was not recorded |
+
+```
+580207f22c10000000c270030000a0f6    reply to 11506, captured [M, unpublished log]
+580207f42c10000000c2e8030000c008    reply to 11508, captured [M, unpublished log]
+```
+
+What 880 and 1000 mean is unknown. Four bytes cannot hold a recipe. **Whether the
+presets can be read is still open**: other payloads, the command type `0x01`,
+codes outside this range and Pro mode were not tried.
+
+### Other leads
+
+None of these is known to carry preset data:
+
+- the undecoded bytes of the information dump `0x9E49`;
+- notifications the machine might send when a preset is selected by pressing its
+  dial (turning the dials sent nothing);
 - the decimal-code readouts above (8105 to 8108) report current settings, not
   stored presets;
 - the xBloom cloud account lists recipes, not what is on the dial
@@ -535,11 +633,15 @@ This response shape comes from [B]'s reading code. We have no recorded response.
 ## Unknown
 
 - Whether anything can read the dial presets (above).
+- What the replies to 11506 and 11508, the `0x2D5D` frame, `0x1F4B` and the
+  binary part of the machine information mean.
 - The meaning of `0x1FA8`.
-- Whether the machine sleeps, and whether a held connection keeps it awake.
+- Whether the machine sleeps. A held connection lasted 2 minutes 30 seconds with
+  no drop [M]; longer was not tried.
+- Anything in Pro mode.
 - What `ffe3` carries, and the brew progress notifications.
 - The bytes for the "RT" and "BP" temperatures.
 - Behaviour on any firmware other than `V12.0D.500`.
-- The acknowledgement of start and cancel.
-- How the machine treats a write longer than one Bluetooth packet; the sources
-  write whole frames and say nothing about splitting.
+- The acknowledgement of start.
+- The longest write a host other than a Mac allows, and how the machine treats a
+  frame split over more than one write.

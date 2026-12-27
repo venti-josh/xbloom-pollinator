@@ -1,0 +1,41 @@
+2026-12-27T03:13:06.783Z -- connected and subscribed
+2026-12-27T03:13:06.784Z -- longest write this connection takes: 244 bytes
+2026-12-27T03:13:06.784Z tx 580101a41f1400000001b900000001000000bdd1  session start
+2026-12-27T03:13:07.175Z rx 580207a41f0c000000c190b8  acknowledgement of 0x1FA4 (session start)
+2026-12-27T03:13:07.203Z rx 580207499e4b000000[66 bytes hidden]  machine information: unexpected layout, data hidden
+2026-12-27T03:13:07.284Z tx 580101561f0c00000001c015  status handshake
+2026-12-27T03:13:07.683Z rx 580207561f1c000000c1000000000000000000000000001000410373  acknowledgement of 0x1F56 (status handshake)
+2026-12-27T03:13:08.102Z rx 580207571f10000000c11d000000b867  state 0x1D: receiving a recipe
+2026-12-27T03:13:09.062Z rx 580207571f10000000c1410000009a25  state 0x41: brew complete, or Auto mode
+2026-12-27T03:13:17.285Z -- water weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:13:17.285Z -- cup weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:13:27.285Z -- water weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:13:27.285Z -- cup weight: 48 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:13:37.285Z -- water weight: 48 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:13:37.285Z -- cup weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:13:47.286Z -- water weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:13:47.286Z -- cup weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:13:57.285Z -- water weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:13:57.285Z -- cup weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:14:07.286Z -- water weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:14:07.286Z -- cup weight: 48 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:14:17.285Z -- water weight: 48 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:14:17.285Z -- cup weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:14:27.286Z -- water weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:14:27.286Z -- cup weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:14:37.287Z -- water weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:14:37.288Z -- cup weight: 48 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:14:47.289Z -- water weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:14:47.289Z -- cup weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:14:57.288Z -- water weight: 48 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:14:57.288Z -- cup weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:15:07.285Z -- water weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:15:07.285Z -- cup weight: 48 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:15:17.296Z -- water weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:15:17.297Z -- cup weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:15:27.287Z -- water weight: 48 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:15:27.287Z -- cup weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:15:34.085Z -- water weight: 34 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:15:34.085Z -- cup weight: 33 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-27T03:15:34.085Z -- summary: ran 2m30.001s; notifications: 1436; drops: 0
+2026-12-27T03:15:34.085Z -- notification packets lost to a full buffer: 0
