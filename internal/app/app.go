@@ -178,15 +178,14 @@ func untilStopping(ctx context.Context, h http.Handler) http.Handler {
 
 // disarm cancels what the machine has loaded or is counting down to, because
 // nobody can cancel it from the page once this program has gone. Service.Close
-// does so only for a brew that is being started, and tries once; Cancel also
-// covers a recipe left from an earlier brew, and tries again if the first came
-// while the machine was arming.
+// ends a brew that has not sent its recipe yet. Once a recipe is on its way
+// Cancel is better: it also covers one left from an earlier brew, and tries again
+// if the first came while the machine was arming.
 //
 // A brew that pours is left alone: it was asked for, someone's cup is under it,
 // and the machine ends it by itself.
 func disarm(svc *core.Service, owner *link.Owner) {
 	// In this order: a brew that begins to pour meanwhile is seen by the last.
-	activity, _ := svc.Activity()
 	loaded := svc.MayBeLoaded()
 	st := owner.Status()
 	if st.Link != link.Connected {
@@ -195,14 +194,13 @@ func disarm(svc *core.Service, owner *link.Owner) {
 		}
 		return
 	}
-	starting := activity.Kind == core.KindBrew && activity.Outcome == core.Running && activity.Detail == ""
 	switch st.Machine.State {
 	case protocol.Brewing, protocol.Paused:
 		slog.Info("the machine is brewing, and goes on")
 		return
 	case protocol.Armed, protocol.AwaitingConfirm:
 	default:
-		if !loaded && !starting {
+		if !loaded {
 			return
 		}
 	}

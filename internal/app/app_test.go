@@ -477,6 +477,25 @@ func TestABrewThatPoursGoesOn(t *testing.T) {
 	}
 }
 
+// The machine can report a state that nobody has documented. A brew that was
+// seen to pour is no more loaded for that, and goes on.
+func TestABrewThatPoursGoesOnWhateverTheMachineSays(t *testing.T) {
+	r := prepare(t)
+	r.machine.Set(func(b *fakemachine.Behavior) { b.BrewTime = 10 * time.Minute })
+	r.run(r.machine)
+	r.until("auto selector")
+	if code := <-r.brew(); code != http.StatusSeeOther {
+		t.Errorf("brew: %d", code)
+	}
+	r.until("brewing")
+	r.machine.SetState(0x77)
+	r.until("unknown")
+	r.quit(5 * time.Second)
+	if r.sent(protocol.Cancel()) != 0 {
+		t.Error("the brew was cancelled")
+	}
+}
+
 func TestStopsWithAPageAndAnAgentConnected(t *testing.T) {
 	r := prepare(t)
 	r.run(r.machine)
