@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"xbloom/internal/link"
-	"xbloom/internal/protocol"
+	"github.com/venti-josh/xbloom-pollinator/internal/link"
+	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
 )
 
 const (

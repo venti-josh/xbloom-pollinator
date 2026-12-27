@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"xbloom/internal/protocol"
+	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
 )
 
 var errLinkLost = errors.New("link lost")

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"xbloom/internal/link"
-	"xbloom/internal/protocol"
+	"github.com/venti-josh/xbloom-pollinator/internal/link"
+	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
 )
 
 // A made-up serial: 13 bytes, as in docs/protocol.md.

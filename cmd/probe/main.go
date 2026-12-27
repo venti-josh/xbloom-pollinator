@@ -8,8 +8,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"xbloom/internal/link/ble"
-	"xbloom/internal/probe"
+	"github.com/venti-josh/xbloom-pollinator/internal/link/ble"
+	"github.com/venti-josh/xbloom-pollinator/internal/probe"
 )
 
 func main() {

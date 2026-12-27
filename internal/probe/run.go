@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"xbloom/internal/link"
+	"github.com/venti-josh/xbloom-pollinator/internal/link"
 )
 
 const usage = `usage: probe <command> [flags]

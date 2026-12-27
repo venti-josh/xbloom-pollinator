@@ -8,8 +8,8 @@ import (
 	"math"
 	"time"
 
-	"xbloom/internal/link"
-	"xbloom/internal/protocol"
+	"github.com/venti-josh/xbloom-pollinator/internal/link"
+	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
 )
 
 // sendable is every command this tool can write. Commit (0x1F42) and start

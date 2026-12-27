@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"xbloom/internal/protocol"
+	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
 )
 
 // The machine information notification (docs/protocol.md, "Machine

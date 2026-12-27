@@ -1,4 +1,4 @@
-module xbloom
+module github.com/venti-josh/xbloom-pollinator
 
 go 1.27.5
 
