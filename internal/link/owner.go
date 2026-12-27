@@ -19,9 +19,10 @@ var (
 	// ErrLinkLost is returned by Send when the link went, or was released,
 	// during the call. Frames may have reached the machine.
 	ErrLinkLost = errors.New("link: lost the link to the machine")
-	// ErrStuck is returned by Run when a write to the Bluetooth stack never came
-	// back. It cannot be taken back, and could land on a new connection, so the
-	// only way on is to restart the process.
+	// ErrStuck is returned by Run when a call to the Bluetooth stack never came
+	// back: a write, a connection attempt or a teardown. It cannot be taken
+	// back, and nothing new may begin beside it, so the only way on is to
+	// restart the process.
 	ErrStuck = errors.New("link: the Bluetooth stack is stuck; the process must restart")
 )
 
@@ -77,10 +78,19 @@ type Status struct {
 }
 
 const (
-	connectLimit   = 30 * time.Second // for one attempt, scan included
-	writeLimit     = 10 * time.Second // after this the link is taken for lost
-	answerLimit    = 10 * time.Second // for the first notification
-	firstPause     = time.Second      // between attempts, doubling
+	connectLimit = 30 * time.Second // for one attempt, scan included
+	writeLimit   = 10 * time.Second // after this the link is taken for lost
+	answerLimit  = 10 * time.Second // for the first notification
+	// How long the transport may go on without finishing an attempt or a
+	// teardown. A slow one has to have time: link/ble resets a stuck connection
+	// after 15 s and waits 30 s for a teardown, an attempt here gets 30 s, and
+	// two of those can follow each other. This is about twice that, so that a
+	// restart is not the answer to something that was about to end.
+	busyLimit = 2 * time.Minute
+	// The same when Run is to end. It covers a teardown's 30 s and stays under
+	// the 90 s after which systemd kills a service that is stopping.
+	quitLimit      = 45 * time.Second
+	firstPause     = time.Second // between attempts, doubling
 	longestPause   = time.Minute
 	releaseCheck   = time.Minute // the wall clock may be set during a release
 	weightInterval = 250 * time.Millisecond

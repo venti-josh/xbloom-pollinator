@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1133,7 +1135,7 @@ func TestReleaseIsReportedOnlyOnceLetGo(t *testing.T) {
 	owner(t, func(r *rig) {
 		r.connected()
 		tries := 0
-		r.hooks.disconnect = func() error { tries++; return link.ErrTeardownTimeout }
+		r.hooks.disconnect = func() error { tries++; return errors.New("still connected") }
 		r.o.Release(time.Time{})
 		r.wantLink(link.Releasing)
 		if note := r.o.Status().Note; !strings.Contains(note, "let go") {
@@ -1386,4 +1388,187 @@ func TestRunEndsWhenDisconnectFails(t *testing.T) {
 		r.stop()
 		r.wantLink(link.Releasing)
 	})
+}
+
+// onLifecycle is a transport on a real Lifecycle, with the bounds of link/ble,
+// whose attempts the test writes.
+type onLifecycle struct {
+	*link.Lifecycle
+	attempt func(ctx context.Context, hang <-chan struct{}) (link.Session, error)
+	hang    chan struct{} // closed when the test is over
+	begun   atomic.Int32
+}
+
+func (l *onLifecycle) Connect(ctx context.Context) error {
+	return l.Lifecycle.Connect(ctx, func(ctx context.Context) (link.Session, error) {
+		l.begun.Add(1)
+		return l.attempt(ctx, l.hang)
+	})
+}
+
+func (l *onLifecycle) Write(context.Context, []byte) error { return nil }
+
+// quiet is a session that says one thing and then nothing, and whose Close the
+// test writes.
+type quiet struct {
+	stream *link.Stream
+	close  func() error
+}
+
+func (q quiet) Stream() *link.Stream { return q.stream }
+func (q quiet) Alive() bool          { return true }
+func (q quiet) Watch(func())         {}
+func (q quiet) Close() error         { return q.close() }
+
+// real runs an owner on a real Lifecycle and the real clock, whose time the
+// synctest bubble runs by itself.
+func real(t *testing.T, attempt func(ctx context.Context, hang <-chan struct{}) (link.Session, error), test func(o *link.Owner, l *onLifecycle, ended <-chan error)) (logged string) {
+	t.Helper()
+	var log bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(old)
+	synctest.Test(t, func(t *testing.T) {
+		l := &onLifecycle{Lifecycle: link.NewLifecycle(30*time.Second, time.Second), attempt: attempt, hang: make(chan struct{})}
+		o := link.NewOwner(l, link.SystemClock())
+		ctx, cancel := context.WithCancel(context.Background())
+		ended := make(chan error, 1)
+		go func() { ended <- o.Run(ctx) }()
+		test(o, l, ended)
+		close(l.hang)
+		cancel()
+		time.Sleep(time.Hour) // everything that can end does
+	})
+	return log.String()
+}
+
+func wantStuck(t *testing.T, o *link.Owner, ended <-chan error) {
+	t.Helper()
+	select {
+	case err := <-ended:
+		if !errors.Is(err, link.ErrStuck) {
+			t.Errorf("Run = %v, want ErrStuck", err)
+		}
+	default:
+		t.Errorf("Run goes on: %+v", o.Status())
+	}
+	if s := o.Status(); s.Note != link.NoteStuck || s.Link == link.Connected || s.Link == link.Connecting {
+		t.Errorf("status = %+v", s)
+	}
+}
+
+func TestAnAttemptThatNeverReturnsEndsRun(t *testing.T) {
+	for name, meanwhile := range map[string]func(*link.Owner){
+		"left alone": func(*link.Owner) { time.Sleep(4 * time.Minute) },
+		"released":   func(o *link.Owner) { o.Release(time.Time{}); time.Sleep(4 * time.Minute) },
+		"released and retaken": func(o *link.Owner) {
+			for range 8 { // neither may start the wait again
+				time.Sleep(20 * time.Second)
+				o.Release(time.Time{})
+				time.Sleep(10 * time.Second)
+				o.Acquire()
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logged := real(t, func(_ context.Context, hang <-chan struct{}) (link.Session, error) {
+				<-hang
+				return nil, errors.New("too late")
+			}, func(o *link.Owner, l *onLifecycle, ended <-chan error) {
+				time.Sleep(90 * time.Second)
+				select {
+				case err := <-ended:
+					t.Errorf("Run = %v after 90 s; that may still pass", err)
+				default:
+				}
+				meanwhile(o)
+				wantStuck(t, o, ended)
+				if n := l.begun.Load(); n != 1 {
+					t.Errorf("%d attempts at once", n)
+				}
+			})
+			if n := strings.Count(logged, "level=ERROR"); n != 1 {
+				t.Errorf("%d errors logged, want 1:\n%s", n, logged)
+			}
+		})
+	}
+}
+
+func TestATeardownThatNeverFinishesDuringReleaseEndsRun(t *testing.T) {
+	real(t, func(_ context.Context, hang <-chan struct{}) (link.Session, error) {
+		return quiet{link.NewStream(1), func() error { <-hang; return nil }}, nil
+	}, func(o *link.Owner, l *onLifecycle, ended <-chan error) {
+		time.Sleep(time.Second)
+		o.Release(time.Time{})
+		time.Sleep(time.Minute)
+		if s := o.Status(); s.Link != link.Releasing || s.Note != link.NoteHeld {
+			t.Errorf("status = %+v", s)
+		}
+		time.Sleep(3 * time.Minute)
+		wantStuck(t, o, ended)
+	})
+}
+
+func TestAMachineThatIsOffIsNeverStuck(t *testing.T) {
+	real(t, func(ctx context.Context, _ <-chan struct{}) (link.Session, error) {
+		<-ctx.Done()
+		return nil, fmt.Errorf("%w: %w", link.ErrNotFound, ctx.Err())
+	}, func(o *link.Owner, l *onLifecycle, ended <-chan error) {
+		for range 3 * 24 {
+			time.Sleep(time.Hour)
+			o.Release(time.Time{})
+			time.Sleep(time.Minute)
+			o.Acquire()
+		}
+		if len(ended) != 0 {
+			t.Errorf("Run = %v", <-ended)
+		}
+		if s := o.Status(); s.Note != "" {
+			t.Errorf("status = %+v", s)
+		}
+	})
+}
+
+// Every attempt outlasts its context by far, but ends.
+func TestSlowAttemptsThatEndAreNotStuck(t *testing.T) {
+	real(t, func(context.Context, <-chan struct{}) (link.Session, error) {
+		time.Sleep(100 * time.Second)
+		return nil, errors.New("connection refused")
+	}, func(o *link.Owner, l *onLifecycle, ended <-chan error) {
+		time.Sleep(6 * time.Hour)
+		if len(ended) != 0 {
+			t.Errorf("Run = %v after %d attempts", <-ended, l.begun.Load())
+		}
+	})
+}
+
+func TestRunEndsWhenDisconnectHangs(t *testing.T) {
+	for _, quit := range []bool{false, true} {
+		owner(t, func(r *rig) {
+			r.connected()
+			hang := make(chan struct{})
+			defer close(hang)
+			r.hooks.disconnect = func() error { <-hang; return nil }
+			if quit {
+				go r.stop()
+			} else {
+				r.o.Release(time.Time{})
+			}
+			synctest.Wait()
+			// systemd kills a service that takes 90 s to stop.
+			wait := 4 * time.Minute
+			if quit {
+				wait = time.Minute
+			}
+			r.clock.Advance(wait)
+			select {
+			case <-r.ended:
+				if !errors.Is(r.err, link.ErrStuck) {
+					t.Errorf("Run = %v, want ErrStuck", r.err)
+				}
+			default:
+				t.Errorf("Run goes on (quit %v): %+v", quit, r.o.Status())
+			}
+		})
+	}
 }

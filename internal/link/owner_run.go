@@ -51,8 +51,14 @@ type runner struct {
 
 	retry, untilAlarm, connectAlarm alarm
 	writeAlarm, gap, deadline       alarm
-	weightAlarm                     alarm
-	weighed                         bool // weights not published yet
+	weightAlarm, quitAlarm          alarm
+	// busy is on from the beginning of the first Connect or Disconnect that
+	// found the transport unable to finish something, until something finishes.
+	// Release and Acquire do not touch it.
+	busy       alarm
+	busyByThis bool // the present call switched it on
+
+	weighed bool // weights not published yet
 
 	// The note to leave if the link goes now: by the machine's last state, and
 	// by a frame sent that it has not answered with one.
@@ -67,7 +73,7 @@ type runner struct {
 // started again. Call it once.
 func (o *Owner) Run(ctx context.Context) error {
 	r := &runner{Owner: o}
-	for _, a := range []*alarm{&r.retry, &r.untilAlarm, &r.connectAlarm, &r.writeAlarm, &r.gap, &r.deadline, &r.weightAlarm} {
+	for _, a := range []*alarm{&r.retry, &r.untilAlarm, &r.connectAlarm, &r.writeAlarm, &r.gap, &r.deadline, &r.weightAlarm, &r.quitAlarm, &r.busy} {
 		a.clock = o.clock
 		defer a.stop()
 	}
@@ -85,6 +91,7 @@ func (o *Owner) Run(ctx context.Context) error {
 		if ctx.Err() != nil && !r.quitting {
 			r.quitting = true
 			r.retry.stop()
+			r.quitAlarm.set(quitLimit)
 		}
 		if r.steer(ctx) {
 			return nil
@@ -134,8 +141,12 @@ func (o *Owner) Run(ctx context.Context) error {
 			case r.phase == disconnecting && !r.graced:
 				// onDisconnected sets the alarm again.
 			default:
-				return r.stuck()
+				return r.stuck("write")
 			}
+		case <-r.busy.C():
+			return r.stuck("connection attempt or teardown")
+		case <-r.quitAlarm.C():
+			return r.stuck("last call")
 		case <-r.gap.C():
 			r.gap.stop()
 		case <-r.deadline.C():
@@ -204,9 +215,12 @@ func (r *runner) steer(ctx context.Context) bool {
 	return false
 }
 
-// stuck reports a write that never came back, which only a restart can clear.
-func (r *runner) stuck() error {
-	r.log.Error("link: a write never returned; the process must restart")
+// stuck reports a call that never came back, which only a restart can clear.
+func (r *runner) stuck(call string) error {
+	if r.phase == connecting {
+		r.cancelConnect()
+	}
+	r.log.Error("link: Bluetooth is stuck; the process must restart", "unfinished", call)
 	r.update(func(s *Status) {
 		if s.Link == Connecting {
 			s.Link = MachineOff
@@ -223,10 +237,35 @@ func (r *runner) note() string {
 	return r.lostNote
 }
 
+// calling notes that Connect or Disconnect begins, and called what it said
+// about whether the transport finishes what it starts. If that is unclear, a
+// wait that began with an earlier call goes on.
+func (r *runner) calling() {
+	r.busyByThis = !r.busy.on()
+	if r.busyByThis {
+		r.busy.set(busyLimit)
+	}
+}
+
+type outcome int
+
+const (
+	finished outcome = iota
+	unfinished
+	unclear
+)
+
+func (r *runner) called(o outcome) {
+	if o == finished || o == unclear && r.busyByThis {
+		r.busy.stop()
+	}
+}
+
 func (r *runner) connect(ctx context.Context) {
 	r.phase, r.letGo, r.calledOff = connecting, false, false
 	ctx, r.cancelConnect = context.WithCancel(ctx)
 	r.connectAlarm.set(connectLimit)
+	r.calling()
 	result := make(chan error, 1)
 	r.connected = result
 	go func() { result <- r.transport.Connect(ctx) }()
@@ -234,6 +273,7 @@ func (r *runner) connect(ctx context.Context) {
 
 func (r *runner) disconnect() {
 	r.phase = disconnecting
+	r.calling()
 	result := make(chan error, 1)
 	r.disconnected = result
 	go func() { result <- r.transport.Disconnect() }()
@@ -243,6 +283,16 @@ func (r *runner) onConnected(err error) {
 	r.connected = nil
 	r.cancelConnect()
 	r.connectAlarm.stop()
+	switch {
+	case errors.Is(err, ErrBusy):
+		r.called(unfinished)
+	case r.calledOff && (err == context.Canceled || errors.Is(err, ErrDisconnected)):
+		r.called(unclear) // it may not have begun, or not have ended
+	default:
+		// This attempt could begin, so whatever was running before is over. If
+		// it has not ended itself, the next call will find the transport busy.
+		r.called(finished)
+	}
 	if err != nil {
 		r.phase = resting
 		if !r.calledOff {
@@ -270,6 +320,12 @@ func (r *runner) failed(err error) {
 		r.log.Info("link", "state", MachineOff.String(), "reason", privateError{err})
 	}
 	r.update(func(s *Status) { s.Link = MachineOff })
+	if errors.Is(err, ErrBusy) {
+		// Nothing went out over the air, and the sooner the next attempt can
+		// begin, the sooner it is known that the last one has ended.
+		r.retry.set(firstPause)
+		return
+	}
 	r.tryLater()
 }
 
@@ -280,6 +336,14 @@ func (r *runner) tryLater() {
 
 func (r *runner) onDisconnected(err error) {
 	r.phase, r.disconnected = resting, nil
+	switch {
+	case err == nil:
+		r.called(finished)
+	case errors.Is(err, ErrTeardownTimeout):
+		r.called(unfinished)
+	default:
+		r.called(unclear) // the teardown ended, and the machine is still there
+	}
 	useless := r.useless
 	r.letGo, r.useless = err == nil, false
 	if r.letGo {
