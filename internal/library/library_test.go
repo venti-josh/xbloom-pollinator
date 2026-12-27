@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode"
 
 	git "github.com/go-git/go-git/v5"
@@ -31,6 +33,8 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("HOME", home)
 	os.Setenv("XDG_CONFIG_HOME", home)
+	// The library warns about what it works around. Tests that care look.
+	slog.SetDefault(slog.New(slog.DiscardHandler))
 	code := m.Run()
 	os.RemoveAll(home)
 	os.Exit(code)
@@ -782,6 +786,342 @@ func TestOwnersOwnCommitIsBuiltOn(t *testing.T) {
 		t.Fatalf("%d commits", n)
 	}
 	clean(t, dir)
+}
+
+// tracked returns what the newest commit holds under name.
+func tracked(t *testing.T, dir, name string) (string, bool) {
+	t.Helper()
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := repo.Head()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := repo.CommitObject(head.Hash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := c.File(name)
+	if err != nil {
+		return "", false
+	}
+	content, err := f.Contents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return content, true
+}
+
+func logged(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var b bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&b, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return &b
+}
+
+func named(id, name string) recipe.Recipe {
+	r := sample(name)
+	r.ID = id
+	return r
+}
+
+func TestEveryChangeRecordsOutsideEditsToOtherRecipes(t *testing.T) {
+	operations := map[string]func(t *testing.T, l *Library){
+		"save new":    func(t *testing.T, l *Library) { save(t, l, sample("Fresh")) },
+		"save update": func(t *testing.T, l *Library) { save(t, l, named("a", "A changed")) },
+		"delete": func(t *testing.T, l *Library) {
+			if err := l.Delete("a", "owner"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"restore": func(t *testing.T, l *Library) {
+			if err := l.Restore("a", history(t, l, "a")[0].Hash, "owner"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, operation := range operations {
+		t.Run(name, func(t *testing.T) {
+			l, dir := open(t)
+			save(t, l, sample("A"))
+			save(t, l, sample("C"))
+			added := "# mine\n" + string(sample("B").YAML())
+			edited := "# edited\n" + string(sample("C").YAML())
+			write(t, filepath.Join(dir, "b.yaml"), []byte(added))
+			write(t, filepath.Join(dir, "c.yaml"), []byte(edited))
+			operation(t, l)
+			for file, want := range map[string]string{"b.yaml": added, "c.yaml": edited} {
+				if got, _ := tracked(t, dir, file); got != want {
+					t.Errorf("%s was not recorded", file)
+				}
+			}
+			if err := os.Remove(filepath.Join(dir, "b.yaml")); err != nil {
+				t.Fatal(err)
+			}
+			save(t, l, sample("Later"))
+			if _, ok := tracked(t, dir, "b.yaml"); ok {
+				t.Error("the removal of b.yaml was not recorded")
+			}
+			clean(t, dir)
+			v := history(t, l, "b")
+			if len(v) != 1 || !strings.Contains(v[0].Message, "outside the app") {
+				t.Fatalf("History = %+v", v)
+			}
+			if err := l.Restore("b", v[0].Hash, "owner"); err != nil {
+				t.Fatal(err)
+			}
+			if read(t, filepath.Join(dir, "b.yaml")) != added {
+				t.Fatal("b.yaml did not come back as written")
+			}
+		})
+	}
+}
+
+func unreadable(t *testing.T, path string) {
+	t.Helper()
+	if os.Getuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(path, 0o644) })
+}
+
+func TestUnreadableFileDoesNotBlockChanges(t *testing.T) {
+	l, dir := open(t)
+	save(t, l, sample("A"))
+	save(t, l, sample("B"))
+	write(t, filepath.Join(dir, "new.yaml"), sample("New").YAML())
+	unreadable(t, filepath.Join(dir, "b.yaml"))
+	unreadable(t, filepath.Join(dir, "new.yaml"))
+	log := logged(t)
+	save(t, l, named("a", "A changed"))
+	save(t, l, sample("C"))
+	if err := l.Delete("a", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tracked(t, dir, "b.yaml"); !ok {
+		t.Fatal("the unreadable recipe was recorded as deleted")
+	}
+	if !strings.Contains(log.String(), "b.yaml") || strings.Contains(log.String(), "volume") {
+		t.Fatalf("log = %q", log)
+	}
+	// Its own content cannot be recorded, so it must not be written over.
+	if _, err := l.Save(named("b", "Over"), "owner"); err == nil {
+		t.Error("saved over an unreadable file")
+	}
+	if err := l.Delete("b", "owner"); err == nil {
+		t.Error("deleted an unreadable file")
+	}
+	if err := l.Restore("b", history(t, l, "b")[0].Hash, "owner"); err == nil {
+		t.Error("restored over an unreadable file")
+	}
+}
+
+func TestEditMadeDuringAChangeIsRecorded(t *testing.T) {
+	during := "# typed meanwhile\n" + string(sample("Meanwhile").YAML())
+	// once writes the file the first time the library is about to change it.
+	once := func(t *testing.T, l *Library, path string) {
+		done := false
+		l.beforeRename = func() {
+			if !done {
+				done = true
+				write(t, path, []byte(during))
+			}
+		}
+	}
+	recorded := func(t *testing.T, l *Library, id string) bool {
+		for _, v := range history(t, l, id) {
+			if err := l.Restore(id, v.Hash, "owner"); err != nil {
+				t.Fatal(err)
+			}
+			if read(t, l.path(id)) == during {
+				return true
+			}
+		}
+		return false
+	}
+	operations := map[string]func(l *Library, oldest string) error{
+		"save": func(l *Library, _ string) error {
+			_, err := l.Save(named("a", "From the app"), "owner")
+			return err
+		},
+		"delete":  func(l *Library, _ string) error { return l.Delete("a", "owner") },
+		"restore": func(l *Library, oldest string) error { return l.Restore("a", oldest, "owner") },
+	}
+	for name, operation := range operations {
+		t.Run(name, func(t *testing.T) {
+			l, dir := open(t)
+			save(t, l, sample("A"))
+			oldest := history(t, l, "a")[0].Hash
+			save(t, l, named("a", "A newer"))
+			once(t, l, filepath.Join(dir, "a.yaml"))
+			if err := operation(l, oldest); err != nil {
+				t.Fatal(err)
+			}
+			l.beforeRename = nil
+			clean(t, dir)
+			if !recorded(t, l, "a") {
+				t.Fatal("the edit is lost")
+			}
+		})
+	}
+	t.Run("add", func(t *testing.T) {
+		l, dir := open(t)
+		save(t, l, sample("Other"))
+		once(t, l, filepath.Join(dir, "a.yaml"))
+		if r := save(t, l, sample("A")); r.ID != "a-2" {
+			t.Errorf("ID = %q", r.ID)
+		}
+		if read(t, filepath.Join(dir, "a.yaml")) != during {
+			t.Fatal("the other file was overwritten")
+		}
+	})
+	t.Run("removed", func(t *testing.T) {
+		l, dir := open(t)
+		save(t, l, sample("A"))
+		l.beforeRename = func() { os.Remove(filepath.Join(dir, "a.yaml")) }
+		if _, err := l.Save(named("a", "A changed"), "owner"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("Save = %v", err)
+		}
+	})
+}
+
+func TestOpenWhenHistoryCannotBeCreated(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes everywhere")
+	}
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "a.yaml"), sample("A").YAML())
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o755)
+	log := logged(t)
+	l, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open = %v", err)
+	}
+	if entries, err := l.List(); err != nil || len(entries) != 1 {
+		t.Fatalf("List = %+v, %v", entries, err)
+	}
+	if log.Len() == 0 {
+		t.Error("nothing logged")
+	}
+	if _, err := l.Save(sample("B"), "owner"); err == nil {
+		t.Fatal("saved to a read-only directory")
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	save(t, l, sample("B"))
+	if len(history(t, l, "a")) != 1 || len(history(t, l, "b")) != 1 {
+		t.Fatal("no history once it could be written")
+	}
+	clean(t, dir)
+}
+
+func TestOpenRemovesOnlyItsOwnLeftovers(t *testing.T) {
+	_, dir := open(t)
+	ours := []string{".library-tmp-123", ".library-git-456"}
+	others := []string{".library-tmp-", ".library-tmp-12a", ".tmp-123", "x.library-tmp-1", ".library-tmp-1.bak", ".library-git-7x"}
+	for _, name := range append(slices.Clone(ours), others...) {
+		if strings.HasPrefix(name, ".library-git-") {
+			if err := os.MkdirAll(filepath.Join(dir, name, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		write(t, filepath.Join(dir, name), []byte("x"))
+	}
+	if _, err := Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range ours {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+			t.Errorf("%s was left", name)
+		}
+	}
+	for _, name := range others {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("%s was removed", name)
+		}
+	}
+}
+
+func TestHistoryDoesNotHoldUpSaves(t *testing.T) {
+	l, _ := open(t)
+	save(t, l, sample("A"))
+	saved := make(chan error, 1)
+	called := false
+	l.onWalk = func() {
+		called = true
+		l.onWalk = nil
+		go func() {
+			_, err := l.Save(sample("B"), "owner")
+			saved <- err
+		}()
+		select {
+		case err := <-saved:
+			saved <- err
+		case <-time.After(10 * time.Second):
+			t.Error("a save waited for History")
+		}
+	}
+	if v := history(t, l, "a"); len(v) != 1 {
+		t.Fatalf("History = %+v", v)
+	}
+	if !called {
+		t.Fatal("History looked at no commit")
+	}
+	if err := <-saved; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHistorySetAsideWhileItIsRead(t *testing.T) {
+	l, dir := open(t)
+	save(t, l, sample("A"))
+	save(t, l, named("a", "A newer"))
+	l.onWalk = func() {
+		l.onWalk = nil
+		write(t, filepath.Join(dir, ".git", "HEAD"), nil)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if _, err := l.Save(sample("B"), "owner"); err != nil {
+				t.Error(err)
+			}
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("a save waited for History")
+		}
+	}
+	if v, err := l.History("a"); err == nil || !strings.Contains(err.Error(), "try again") {
+		t.Fatalf("History = %+v, %v", v, err)
+	}
+}
+
+func TestIgnoredFileNameIsReportedOnce(t *testing.T) {
+	l, dir := open(t)
+	write(t, filepath.Join(dir, "Morning Cup.yaml"), sample("Morning Cup").YAML())
+	log := logged(t)
+	for range 3 {
+		if _, err := l.List(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(t, l, sample("A"))
+	if n := strings.Count(log.String(), "Morning Cup.yaml"); n != 1 || strings.Contains(log.String(), "volume") {
+		t.Fatalf("reported %d times: %q", n, log)
+	}
 }
 
 func BenchmarkList200(b *testing.B) {
