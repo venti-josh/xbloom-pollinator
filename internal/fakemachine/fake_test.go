@@ -230,6 +230,34 @@ func TestHandshakeAcknowledgementCarriesData(t *testing.T) {
 	if err != nil || f.Cmd != 0x1F56 || len(f.Payload) != 1+16 {
 		t.Errorf("frame = %+v, %v", f, err)
 	}
+	r.m.Set(func(b *fakemachine.Behavior) { b.ShortAck = true })
+	r.events()
+	r.write(protocol.StatusQuery())
+	if e := r.events()[0]; e != (protocol.Event{Kind: protocol.KindAck, Cmd: 0x1F56}) {
+		t.Errorf("short acknowledgement = %+v", e)
+	}
+}
+
+// Measured on a real machine: the frames are those of docs/captures.
+func TestStateIsInTheHandshakeAcknowledgement(t *testing.T) {
+	r := newRig(t)
+	r.m.StartInAuto()
+	r.connect()
+	r.write(protocol.StatusQuery())
+	if got := fmt.Sprintf("%x", <-r.m.Notifications()); got != "580207561f1c000000c1000000000000000000000000001000410373" {
+		t.Errorf("at rest: %s", got)
+	}
+	r.load()
+	r.m.DropLink()
+	if err := r.m.Connect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r.wantStates("") // an armed machine does not report its state unasked
+	r.write(protocol.StatusQuery())
+	if got := fmt.Sprintf("%x", <-r.m.Notifications()); got != "580207561f1c000000c10000000000000000000000000010001ff8c8" {
+		t.Errorf("armed: %s", got)
+	}
+	r.wantStates("")
 }
 
 // Run carries on from a state that a test sets, from that moment.

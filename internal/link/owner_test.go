@@ -3,6 +3,7 @@ package link_test
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -258,7 +259,7 @@ func TestNoNotificationIsNotConnected(t *testing.T) {
 
 func TestNoStateReportIsUnknown(t *testing.T) {
 	owner(t, func(r *rig) {
-		r.m.Set(func(b *fakemachine.Behavior) { b.NoStateReport = true })
+		r.m.Set(func(b *fakemachine.Behavior) { b.NoStateReport, b.ShortAck = true, true })
 		r.connected()
 		if s := r.o.Status().Machine.State; s != protocol.Unknown {
 			t.Errorf("state = %v, want Unknown", s)
@@ -1569,6 +1570,78 @@ func TestRunEndsWhenDisconnectHangs(t *testing.T) {
 			default:
 				t.Errorf("Run goes on (quit %v): %+v", quit, r.o.Status())
 			}
+		})
+	}
+}
+
+func TestConnectingToAnArmedMachine(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		r.armed()
+		r.m.DropLink()
+		r.clock.Advance(3 * time.Second)
+		r.wantLink(link.Connected)
+		if s := r.o.Status().Machine; s.State != protocol.Armed || s.Raw != 0x1F || s.Kind != 0 || s.HasState {
+			t.Errorf("machine = %+v, want it armed", s)
+		}
+		// What the acknowledgement says is not the change a Send waits for.
+		c := r.send(context.Background(), steps(protocol.StatusQuery()), state(protocol.Armed), time.Second)
+		if !c.running() {
+			t.Errorf("Send = %+v, %v", c.event, c.err)
+		}
+		r.clock.Advance(time.Second)
+		r.m.SetState(0x01)
+		synctest.Wait()
+		if s := r.o.Status().Machine; s.State != protocol.Idle {
+			t.Errorf("machine = %+v after a state report", s)
+		}
+	})
+}
+
+// Frames from docs/captures, in orders the machine or Linux may bring them.
+func TestStateReportWinsOverTheAcknowledgement(t *testing.T) {
+	const (
+		ackRest    = "580207561f1c000000c1000000000000000000000000001000410373"
+		ackLoading = "580207561f1c000000c10000000000000000000000000010001deaeb"
+		ackArmed   = "580207561f1c000000c10000000000000000000000000010001ff8c8"
+		otherAck   = "580207a41f0c000000c190b8" // of another command, with no data
+		rest       = "580207571f10000000c1410000009a25"
+		loading    = "580207571f10000000c11d000000b867"
+		armed      = "580207571f10000000c11f000000ce5e"
+	)
+	short := hex.EncodeToString(protocol.Encode(protocol.Frame{Type: protocol.TypeNotify, Cmd: 0x1F56, Payload: []byte{0xC1}}))
+	for _, c := range []struct {
+		name   string
+		frames []string
+		want   protocol.State
+	}{
+		{"acknowledgement alone", []string{ackArmed}, protocol.Armed},
+		{"report after it", []string{ackArmed, rest}, protocol.AutoSelector},
+		{"report before it", []string{armed, ackRest}, protocol.Armed},
+		{"report before two", []string{rest, ackArmed, ackArmed}, protocol.AutoSelector},
+		{"loading in it", []string{ackLoading}, protocol.Unknown},
+		{"loading reported before it", []string{loading, ackRest}, protocol.AutoSelector},
+		{"loading in it after a report", []string{rest, ackLoading}, protocol.AutoSelector},
+		{"short", []string{short, otherAck}, protocol.Unknown},
+		{"short after a report", []string{armed, short}, protocol.Armed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			real(t, func(context.Context, <-chan struct{}) (link.Session, error) {
+				stream := link.NewStream(link.Buffer)
+				for _, f := range c.frames {
+					b, err := hex.DecodeString(f)
+					if err != nil {
+						t.Error(err)
+					}
+					stream.Push(b)
+				}
+				return quiet{stream, func() error { return nil }}, nil
+			}, func(o *link.Owner, _ *onLifecycle, _ <-chan error) {
+				time.Sleep(3 * time.Second)
+				if s := o.Status(); s.Link != link.Connected || s.Machine.State != c.want {
+					t.Errorf("status = %+v, want %v", s, c.want)
+				}
+			})
 		})
 	}
 }

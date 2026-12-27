@@ -65,9 +65,10 @@ const (
 type Status struct {
 	Link LinkState
 	// Machine is everything the machine has said on this connection, put
-	// together: State, Raw, ErrorCode, WaterG, CoffeeG and Firmware. Kind and
-	// Cmd are not used. It is empty, with state Unknown, when there is no
-	// connection, and until the machine reports a state.
+	// together: State, Raw, ErrorCode, WaterG, CoffeeG and Firmware. Kind, Cmd
+	// and HasState are not used. Until the machine reports a state, the one in
+	// its answer to the handshake is taken. Without either, and with no
+	// connection, the state is Unknown.
 	Machine protocol.Event
 	Since   time.Time // when Link last changed
 	// ReleasedUntil is when a release ends by itself, or zero.
@@ -197,6 +198,8 @@ func (o *Owner) cut(c chan Status) {
 // that come between two frames; the remaining frames are still written. A
 // machine that was already armed can say so again during a load, so to know
 // that the new recipe armed it, send the last step in a Send of its own.
+// An acknowledgement can carry a state too (protocol.Event.HasState): to wait
+// for the machine to change, check that Kind is KindState.
 // wait runs on the owner's goroutine: it must be quick and must not call Send.
 // See Subscribe about events that arrive swapped.
 //

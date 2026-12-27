@@ -168,6 +168,11 @@ acknowledgement arrived: [captures/status.log](captures/status.log), and the run
 that tried code 11501. [M; the second log is unpublished, as is the one with the
 `0x1D` acknowledgement]
 
+This project takes the state from that byte until the machine reports one
+(`0x1F57`) on the same connection, because a machine left armed reports none by
+itself. A state report always wins. An acknowledgement of any other length, or
+with a last byte of 0, is not read this way.
+
 ```
 580207561f1c000000c1000000000000000000000000001000410373    at rest in Auto mode, captured [M]
 580207561f1c000000c10000000000000000000000000010001deaeb    during the brief 0x1D, captured [M, unpublished log]

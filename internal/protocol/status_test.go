@@ -25,7 +25,7 @@ func TestParseNotificationStates(t *testing.T) {
 	for code := range 256 {
 		raw := byte(code)
 		e, ok := ParseNotification(notify(0x1F57, 0xC1, raw, 0, 0, 0))
-		want := Event{Kind: KindState, Cmd: 0x1F57, State: states[raw], Raw: raw}
+		want := Event{Kind: KindState, Cmd: 0x1F57, HasState: true, State: states[raw], Raw: raw}
 		if raw == 0x0C || raw == 0x0F {
 			want.ErrorCode = code
 		}
@@ -41,9 +41,9 @@ func TestParseNotificationCaptured(t *testing.T) {
 		golden string
 		want   Event
 	}{
-		{"notify armed", Event{Kind: KindState, Cmd: 0x1F57, State: Armed, Raw: 0x1F}},
-		{"notify idle", Event{Kind: KindState, Cmd: 0x1F57, State: Idle, Raw: 0x01}},
-		{"notify awaiting confirm", Event{Kind: KindState, Cmd: 0x1F57, State: AwaitingConfirm, Raw: 0x1E}},
+		{"notify armed", Event{Kind: KindState, Cmd: 0x1F57, HasState: true, State: Armed, Raw: 0x1F}},
+		{"notify idle", Event{Kind: KindState, Cmd: 0x1F57, HasState: true, State: Idle, Raw: 0x01}},
+		{"notify awaiting confirm", Event{Kind: KindState, Cmd: 0x1F57, HasState: true, State: AwaitingConfirm, Raw: 0x1E}},
 		{"notify dose ack", Event{Kind: KindAck, Cmd: 0x1FA6}},
 		{"notify recipe ack", Event{Kind: KindAck, Cmd: 0x1F41}},
 		{"notify preset ack", Event{Kind: KindAck, Cmd: 0x2CF6}},
@@ -185,5 +185,40 @@ func TestParseNotificationMeasuredMachineInfo(t *testing.T) {
 	e, ok := ParseNotification(notify(0x9E49, append([]byte{0xC1}, data...)...))
 	if want := (Event{Kind: KindMachineInfo, Cmd: 0x9E49, Firmware: "V12.0D.500"}); !ok || e != want {
 		t.Errorf("info = %+v, %v, want %+v", e, ok, want)
+	}
+}
+
+// The last byte of the acknowledgement of StatusQuery; the first three are
+// quoted from docs/captures and docs/protocol.md.
+func TestParseNotificationStatusAck(t *testing.T) {
+	ack := func(data ...byte) []byte { return notify(0x1F56, append([]byte{0xC1}, data...)...) }
+	with := func(n int, last byte) []byte {
+		b := make([]byte, n)
+		b[n-1] = last
+		return ack(b...)
+	}
+	plain := Event{Kind: KindAck, Cmd: 0x1F56}
+	carrying := func(raw byte, s State, code int) Event {
+		return Event{Kind: KindAck, Cmd: 0x1F56, HasState: true, State: s, Raw: raw, ErrorCode: code}
+	}
+	for _, c := range []struct {
+		name  string
+		frame []byte
+		want  Event
+	}{
+		{"captured at rest", unhex(t, "580207561f1c000000c1000000000000000000000000001000410373"), carrying(0x41, AutoSelector, 0)},
+		{"captured in 0x1D", unhex(t, "580207561f1c000000c10000000000000000000000000010001deaeb"), carrying(0x1D, Loading, 0)},
+		{"captured armed", unhex(t, "580207561f1c000000c10000000000000000000000000010001ff8c8"), carrying(0x1F, Armed, 0)},
+		{"refused", with(16, 0x0C), carrying(0x0C, Error, 0x0C)},
+		{"unknown state", with(16, 0x77), carrying(0x77, Unknown, 0)},
+		{"zero", with(16, 0), plain},
+		{"no data", ack(), plain},
+		{"15 bytes", with(15, 0x41), plain},
+		{"17 bytes", with(17, 0x41), plain},
+		{"another command", notify(0x1FA4, []byte{0: 0xC1, 16: 0x41}...), Event{Kind: KindAck, Cmd: 0x1FA4}},
+	} {
+		if e, ok := ParseNotification(c.frame); !ok || e != c.want {
+			t.Errorf("%s = %+v, %v, want %+v", c.name, e, ok, c.want)
+		}
 	}
 }

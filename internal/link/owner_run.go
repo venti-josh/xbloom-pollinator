@@ -45,7 +45,8 @@ type runner struct {
 	writing *request   // whose frame that is; it may have ended since
 	graced  bool       // Disconnect was given time to bring it back
 
-	loads bool // a recipe has been sent on this connection
+	loads  bool // a recipe has been sent on this connection
+	stated bool // the machine has reported its state on this connection
 
 	pause time.Duration // the latest between attempts
 
@@ -300,7 +301,8 @@ func (r *runner) onConnected(err error) {
 		}
 		return
 	}
-	r.phase, r.notifications, r.loads = up, r.transport.Notifications(), false
+	r.phase, r.notifications = up, r.transport.Notifications()
+	r.loads, r.stated = false, false
 	// The pauses of docs/protocol.md, "Loading a recipe". The second is kept
 	// even if the machine answers sooner, so that whatever is sent first on a
 	// new connection is not rushed.
@@ -426,18 +428,29 @@ func (r *runner) onPacket(b []byte) {
 }
 
 func (r *runner) onEvent(e protocol.Event) {
-	if e.Kind == protocol.KindState {
+	if e.HasState {
 		// The machine shows Loading for a moment after a connection. With no
 		// recipe sent it is not a load, and nobody is told.
-		if e.State == protocol.Loading && !r.loads {
+		unasked := e.State == protocol.Loading && !r.loads
+		switch {
+		case e.Kind == protocol.KindState && unasked:
 			return
+		case e.Kind == protocol.KindState:
+			r.stated = true
+		case unasked || r.stated:
+			// An acknowledgement, whose state counts only for want of a report:
+			// a machine that was left armed sends none after a connection.
+			e.HasState, e.State, e.Raw, e.ErrorCode = false, protocol.Unknown, 0, 0
 		}
+	}
+	if e.HasState {
 		r.onState(e.State)
 	}
 	weighed := r.update(func(s *Status) {
-		switch e.Kind {
-		case protocol.KindState:
+		if e.HasState {
 			s.Machine.State, s.Machine.Raw, s.Machine.ErrorCode = e.State, e.Raw, e.ErrorCode
+		}
+		switch e.Kind {
 		case protocol.KindWaterWeight:
 			s.Machine.WaterG = e.WaterG
 		case protocol.KindCupWeight:

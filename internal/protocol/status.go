@@ -49,18 +49,22 @@ type Kind int
 
 const (
 	KindOther       Kind = iota // only Cmd
-	KindState                   // State, Raw and, for Error, ErrorCode
+	KindState                   // HasState, State, Raw and, for Error, ErrorCode
 	KindWaterWeight             // WaterG
 	KindCupWeight               // CoffeeG
 	KindMachineInfo             // Firmware
-	KindAck                     // the command in Cmd was received
+	KindAck                     // the command in Cmd was received; see HasState
 )
 
 // Event is one notification from the machine. It never carries the machine's
 // serial number.
 type Event struct {
-	Kind      Kind
-	Cmd       uint16 // the notification's code
+	Kind Kind
+	Cmd  uint16 // the notification's code
+	// HasState says that State, Raw and ErrorCode are set. Besides a state
+	// report, the acknowledgement of StatusQuery can carry a state, which is
+	// less certain: look at Kind too when waiting for the machine to change.
+	HasState  bool
 	State     State
 	Raw       byte // the state code
 	ErrorCode int
@@ -77,6 +81,8 @@ const (
 
 	marker       = 0xC1 // first byte of a notification's payload
 	presetMarker = 0xC2
+
+	statusAckLen = 16 // data bytes in the acknowledgement of StatusQuery
 
 	maxWeightG = 2000 // an untared scale reads nonsense
 )
@@ -101,6 +107,13 @@ func ParseNotification(b []byte) (Event, bool) {
 	}
 	if slices.Contains(acknowledged, f.Cmd) {
 		e.Kind = KindAck
+		if data := f.Payload[1:]; f.Cmd == cmdStatusQuery && len(data) == statusAckLen {
+			// That the last byte is the machine's state is our inference: it was
+			// so for the three values seen, 0x41, 0x1D and 0x1F. No state is 0.
+			if raw := data[statusAckLen-1]; raw != 0 {
+				e.setState(raw)
+			}
+		}
 		return e, true
 	}
 	if f.Payload[0] != marker {
@@ -110,10 +123,8 @@ func ParseNotification(b []byte) (Event, bool) {
 	data := f.Payload[1:]
 	switch {
 	case f.Cmd == cmdState && len(data) > 0:
-		e.Kind, e.Raw, e.State = KindState, data[0], states[data[0]]
-		if e.State == Error {
-			e.ErrorCode = int(e.Raw)
-		}
+		e.Kind = KindState
+		e.setState(data[0])
 	case (f.Cmd == cmdWaterWeight || f.Cmd == cmdCupWeight) && len(data) >= 4:
 		g := float64(math.Float32frombits(binary.LittleEndian.Uint32(data)))
 		if f.Cmd == cmdWaterWeight {
@@ -131,6 +142,13 @@ func ParseNotification(b []byte) (Event, bool) {
 		e.Kind, e.Firmware = KindMachineInfo, firmware(data)
 	}
 	return e, true
+}
+
+func (e *Event) setState(raw byte) {
+	e.HasState, e.Raw, e.State = true, raw, states[raw]
+	if e.State == Error {
+		e.ErrorCode = int(raw)
+	}
 }
 
 var version = regexp.MustCompile(`^V[0-9]{1,3}\.[0-9A-Z]{1,4}\.[0-9]{1,4}$`)

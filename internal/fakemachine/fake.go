@@ -94,7 +94,8 @@ type Behavior struct {
 
 	SwallowCommit, SwallowStart bool // received, with no effect and no answer
 
-	NoStateReport bool // no state on connecting, nor in answer to the handshake
+	NoStateReport bool // no state on connecting, nor after the handshake
+	ShortAck      bool // the handshake's acknowledgement carries no data
 	Mute          bool // nothing is sent at all
 	Joined        bool // the answers to a frame come in one packet
 
@@ -273,7 +274,7 @@ func (m *Machine) Weigh(waterG, coffeeG float64) {
 
 // Connect implements link.Transport. Like a scan, it goes on until the machine
 // can be reached or ctx ends. The machine reports its state unasked; one at rest
-// shows 0x1D first, although nothing is loading. The real one takes up to 2 s
+// shows 0x1D first, although nothing is loading, and an armed one says nothing. The real one takes up to 2 s
 // over it.
 func (m *Machine) Connect(ctx context.Context) error {
 	began := m.clock.Now()
@@ -299,7 +300,7 @@ func (m *Machine) Connect(ctx context.Context) error {
 	}
 	m.stream, m.connected = link.NewStream(link.Buffer), true
 	m.readyAt = time.Time{}
-	if !m.behavior.NoStateReport {
+	if !m.behavior.NoStateReport && m.state != armed {
 		if m.state == m.idle() {
 			m.send(machineState, 0xC1, loading, 0, 0, 0)
 		}
@@ -475,9 +476,13 @@ func (m *Machine) handle(f protocol.Frame, raw []byte) error {
 		if m.readyAt.IsZero() {
 			m.readyAt = m.clock.Now().Add(settle)
 		}
-		m.send(f.Cmd, append([]byte{0xC1}, make([]byte, 16)...)...) // what they mean is not known
+		if m.behavior.ShortAck {
+			m.ack(f.Cmd)
+		} else {
+			m.send(f.Cmd, 0xC1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10, 0, m.state)
+		}
 		m.send(machineInfo, information()...)
-		if !m.behavior.NoStateReport {
+		if !m.behavior.NoStateReport && m.state != armed {
 			m.reportState()
 		}
 		m.send(unexplained, 0xC1)
