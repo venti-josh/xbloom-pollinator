@@ -603,10 +603,16 @@ Do not send a code whose effect is unknown while water or beans are loaded.
 
 ## Share links
 
-[B cloud.py]. Unofficial web API; [A] does not cover it.
+Unofficial web API; [A] does not cover it. First learned from [B cloud.py], then
+checked on 2026-12-26 against one public recipe that xBloom itself publishes,
+and against the script of the page its link opens. **[X] in this section marks
+what was seen then, from xBloom's servers: its reply, its page and the page's
+script.** It is not [M]: nothing here was tried on our machine.
 
-The share id is whatever follows `id=` in the share URL, up to the next `&`,
-URL-decoded. The sources do not show a full example URL.
+A link is `https://share-h5.xbloom.com/?id=<share id>` [X]. The one seen had a
+24-character id, Base64 with its `=` padding URL-encoded. No other host was
+seen, and we have not seen the text the app puts around a link. The page reads
+`id` from the query and sends it on [X]:
 
 ```
 POST https://client-api.xbloom.com/RecipeDetail.html
@@ -616,24 +622,34 @@ Referer: https://share-h5.xbloom.com/
 {"tableIdOfRSA": "<share id>", "interfaceVersion": 19700101, "skey": "testskey"}
 ```
 
-No sign-in and no encryption. `skey` is a fixed value built into the app. Success
-is `"result": "success"`; otherwise `info` holds a message. The recipe is under
-`recipeVo` (or at the top level):
+No sign-in and no encryption; `skey` is a fixed value in the page's script [X].
+Whether the `Referer` is needed was not tried. The reply was status 200, 1.4 kB
+of JSON, with `"result": "success"` and the recipe under `recipeVo` [X]. [B] says
+that otherwise `info` holds a message; we have not seen a refusal.
 
 | Field | Meaning |
 |-------|---------|
-| `theName` | name |
-| `dose` | grams |
-| `grandWater` | the **ratio**, not the water volume |
-| `grinderSize` | grind; absent when the grinder is off |
-| `isSetGrinderSize` | 1 on, 2 off (all booleans are 1 = yes, 2 = no) |
-| `rpm` | one value for the recipe |
-| `pourDataJSONStr` | the pours, as JSON **inside a string**; `pourList` is the fallback |
-| pour `volume`, `temperature`, `flowRate`, `pausing` | ml, °C, ml/s, seconds |
-| pour `pattern` | 1 center, 2 spiral or ring (they cannot be told apart) |
-| pour `isEnableVibrationBefore`, `isEnableVibrationAfter` | agitation |
+| `theName` | name [X] |
+| `dose` | grams, a float [X] |
+| `grandWater` | the **ratio**, not the water volume: 16 with a 15 g dose and 240 ml of pours [X] |
+| `grinderSize` | grind, a float [X]; [B] says it is absent when the grinder is off |
+| `isSetGrinderSize` | 1 on; the page shows "OFF" for anything else [X]. All booleans are 1 = yes, 2 = no |
+| `rpm` | one value for the recipe [X] |
+| `pourList` | the pours, an ordinary list [X] |
+| `pourDataJSONStr` | [B]'s first choice, the pours as JSON inside a string. **Not in the reply we saw** [X]; still read if `pourList` is missing |
+| pour `volume`, `temperature`, `flowRate`, `pausing` | ml, °C, ml/s, seconds [X]. The page shows a temperature above 95 as "BP" and below 40 as "RT" [X] |
+| pour `pattern` | 1 center, 2 spiral, 3 ring: **inferred** from the pictures the page draws for them [X], never checked by brewing. [B] says app-made recipes store both spiral and ring as 2; the reply we saw used 2 and 3. The import takes 2 as spiral and says in the notes to check |
+| pour `isEnableVibrationBefore`, `isEnableVibrationAfter` | agitation before and after the pour [X] |
+| `isEnableBypassWater`, `bypassVolume`, `bypassTemp` | water added past the coffee; the last two have values even when it is off (2) [X] |
+| `cupType` | 1 xPod, 2 Omni, 4 Omni Brewer for tea, otherwise "Other" [X] |
 
-This response shape comes from [B]'s reading code. We have no recorded response.
+The reply also holds `shareRecipeLink`, ids, a colour and a picture address
+(`shareMemberHead`) [X]. [internal/share/testdata](../internal/share/testdata)
+has its shape with made-up values.
+
+What the import does where our recipe cannot say the same thing: agitation after
+a pour becomes agitate; agitation before a pour and bypass water are left out; a
+tea recipe is refused. Each of the first two is written in the recipe's notes.
 
 ## Unknown
 
