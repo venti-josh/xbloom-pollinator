@@ -107,7 +107,7 @@ follows it (so data starts at offset 10).
 | `0x1F57` (8023) | `57 1f` | machine state | state byte, then `00 00 00` |
 | `0x9E4B` (40523) | `4b 9e` | water weight | float32, **milligrams** |
 | `0x5015` (20501) | `15 50` | cup (coffee) weight | float32, grams |
-| `0x9E49` (40521) | `49 9e` | machine information | see below |
+| `0x9E49` (40521) | `49 9e` (inferred) | machine information | see below |
 | `0x2CF6` (11510) | `f6 2c` | a preset slot was received | marker is `0xC2`, not `0xC1` |
 
 Points where the sources differ or are thin:
@@ -122,7 +122,9 @@ Points where the sources differ or are thin:
   illustrative and do not add up. Do not test against them.
 - [A notification-frame.md] says several notifications can arrive joined in one
   Bluetooth packet; split them using the length field.
-- Ignore anything shorter than 11 bytes or not starting with `0x58`.
+- Ignore anything shorter than 11 bytes or not starting with `0x58`. The 11-byte
+  minimum is this project's own (the length of a frame with no payload); the
+  references say 10.
 - The weight frames stream about ten times a second, idle or not. An untared
   scale reads nonsense; [B telemetry.py] drops NaN and anything outside 0 to
   2000 g. [A scale-telemetry.md]
@@ -152,6 +154,10 @@ the last bytes `c2 d204`, and the checksum of this frame comes out as `d204`):
 
 Data of `0x9E49`, offsets from the first byte after the marker. The machine
 sends it after the `0x1F56` handshake. [A machine-info.md]
+
+No source quotes this frame's bytes: `49 9e` is our inference from the decimal
+code 40521. Until it has been seen, treat any notification whose first code byte
+is `0x49` as machine information when redacting.
 
 | Offset | Size | Field |
 |--------|------|-------|
@@ -208,7 +214,7 @@ The first data byte of a `0x1F57` notification. [B telemetry.py],
 | `0x25` | presets saved |
 | `0x3B` | brewing |
 | `0x41` | brew complete, **and also** the Auto mode preset selector |
-| `0x43` | saving presets |
+| `0x43` | saving presets; [B docs/REVERSE-ENGINEERING.md] instead calls it a brew record with live weights (the sources conflict) |
 
 - Normal brew: `01` → `1D` → `1F` → `1E` → `22` → `10`/`23`/`3B` → `24` → `01`.
 - Which code means brewing, and whether a brew ends on `0x24` or `0x41`,
@@ -408,8 +414,14 @@ A brew is **two frames**: commit, then, only if needed, start. [B client.py],
 [B]'s procedure: with the machine armed (`0x1F`), send commit and watch for up to
 8 s. If the state reaches `0x22` or `0x3B`, the brew is running: do not send
 start. If it shows `0x0C` or `0x0F`, it refused: do not send start. Only if it
-sits in `0x1E` send start. [B]'s set of states that count as "acted" leaves out
-`0x10` and `0x23`, which are also brewing.
+sits in `0x1E` send start.
+
+[B client.py]'s code is looser than its own description: it sends start whenever
+none of `0x22`, `0x3B`, `0x0C` or `0x0F` arrives within 8 s. That list also
+leaves out `0x10` and `0x23`, which are brewing.
+
+**This project's rule:** send start only if the last state seen is `0x1E`. On
+`0x10`, `0x23`, `0x24` or silence, do not send it.
 
 Cancel aborts a committed or running brew.
 
