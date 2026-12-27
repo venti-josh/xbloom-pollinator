@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	git "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
 
 	"github.com/venti-josh/xbloom-pollinator/internal/recipe"
 )
@@ -990,6 +991,136 @@ func TestEditMadeDuringAChangeIsRecorded(t *testing.T) {
 			t.Fatalf("Save = %v", err)
 		}
 	})
+}
+
+// inHistory reports whether some version of the recipe is exactly content.
+func inHistory(t *testing.T, l *Library, dir, id, content string) bool {
+	t.Helper()
+	repo, err := l.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range history(t, l, id) {
+		data, err := repo.fileAt(plumbing.NewHash(v.Hash), id+extension)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) == content {
+			return true
+		}
+	}
+	return false
+}
+
+// changes are the three ways the app writes over or removes a recipe's file.
+var changes = map[string]func(l *Library, oldest string) error{
+	"save": func(l *Library, _ string) error {
+		_, err := l.Save(named("a", "From the app"), "owner")
+		return err
+	},
+	"delete":  func(l *Library, _ string) error { return l.Delete("a", "owner") },
+	"restore": func(l *Library, oldest string) error { return l.Restore("a", oldest, "owner") },
+}
+
+// twoVersions returns a library with recipe "a" saved twice, its file, and the
+// hash of the first version.
+func twoVersions(t *testing.T) (l *Library, dir, path, oldest string) {
+	t.Helper()
+	l, dir = open(t)
+	save(t, l, sample("A"))
+	oldest = history(t, l, "a")[0].Hash
+	save(t, l, named("a", "A newer"))
+	return l, dir, filepath.Join(dir, "a.yaml"), oldest
+}
+
+func TestEditMadeDuringTheSweepIsRecorded(t *testing.T) {
+	during := "# typed meanwhile\n" + string(sample("Meanwhile").YAML())
+	for name, operation := range changes {
+		t.Run(name, func(t *testing.T) {
+			l, dir, path, oldest := twoVersions(t)
+			done := false
+			l.onSweep = func() func() {
+				return func() {
+					if !done {
+						done = true
+						write(t, path, []byte(during))
+					}
+				}
+			}
+			if err := operation(l, oldest); err != nil {
+				t.Fatal(err)
+			}
+			if !done || !inHistory(t, l, dir, "a", during) {
+				t.Fatal("the edit is lost")
+			}
+			clean(t, dir)
+		})
+	}
+}
+
+// hidden makes the file unreadable while outside changes are recorded, the
+// first times times.
+func hidden(t *testing.T, l *Library, path string, times int) {
+	t.Helper()
+	if os.Getuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	chmod := func(mode os.FileMode) {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Error(err)
+		}
+	}
+	l.onSweep = func() func() {
+		if times == 0 {
+			return func() {}
+		}
+		times--
+		chmod(0)
+		return func() { chmod(0o644) }
+	}
+}
+
+func TestFileThatCouldNotBeRecordedIsNotWrittenOver(t *testing.T) {
+	edit := "# not yet recorded\n" + string(sample("By hand").YAML())
+	for name, operation := range changes {
+		t.Run(name+" once", func(t *testing.T) {
+			l, dir, path, oldest := twoVersions(t)
+			write(t, path, []byte(edit))
+			hidden(t, l, path, 1)
+			if err := operation(l, oldest); err != nil {
+				t.Fatal(err)
+			}
+			if !inHistory(t, l, dir, "a", edit) {
+				t.Fatal("the edit is lost")
+			}
+			clean(t, dir)
+		})
+		t.Run(name+" every time", func(t *testing.T) {
+			l, _, path, oldest := twoVersions(t)
+			write(t, path, []byte(edit))
+			hidden(t, l, path, -1)
+			err := operation(l, oldest)
+			if err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+				t.Fatalf("err = %v", err)
+			}
+			if read(t, path) != edit {
+				t.Fatal("the file changed")
+			}
+		})
+	}
+}
+
+func TestUnreadableFileIsReportedOnce(t *testing.T) {
+	l, dir := open(t)
+	save(t, l, sample("B"))
+	unreadable(t, filepath.Join(dir, "b.yaml"))
+	log := logged(t)
+	for range 3 {
+		save(t, l, sample("A"))
+	}
+	if n := strings.Count(log.String(), "level=WARN"); n != 1 {
+		t.Fatalf("reported %d times: %q", n, log)
+	}
 }
 
 func TestOpenWhenHistoryCannotBeCreated(t *testing.T) {

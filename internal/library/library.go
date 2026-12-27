@@ -78,11 +78,12 @@ type Library struct {
 	mu  sync.Mutex // held to change anything and to load the repository
 
 	generation atomic.Uint32 // counts repositories set aside
-	ignored    sync.Map      // names of files already reported as ignored
+	warned     sync.Map      // names of files already warned about
 
 	// Set by tests, to act while the library is at work.
-	beforeRename func() // just before a recipe's file is replaced or removed
-	onWalk       func() // at each commit History looks at
+	beforeRename func()               // just before a recipe's file is replaced or removed
+	onWalk       func()               // at each commit History looks at
+	onSweep      func() (done func()) // around recording outside changes
 }
 
 const (
@@ -105,8 +106,9 @@ var (
 	leftoverPattern = regexp.MustCompile("^(" + regexp.QuoteMeta(tempFile) + "|" + regexp.QuoteMeta(tempGit) + ")[0-9]+$")
 )
 
-// errChanged says that a file changed while a change to it was being made.
-var errChanged = errors.New("the file keeps changing")
+// errChanged says that a file does not hold what history last recorded of it, so
+// writing over it could lose something.
+var errChanged = errors.New("nothing was changed: the file could not be recorded in history first, because it keeps changing or cannot be read")
 
 func validID(id string) bool { return len(id) <= maxID && idPattern.MatchString(id) }
 
@@ -352,8 +354,8 @@ func (l *Library) Restore(id, hash, author string) error {
 	return nil
 }
 
-// change readies the repository and runs op, again if the file it is changing
-// changed under it, once that version too is recorded.
+// change readies the repository and runs op. If the file it is changing turns
+// out not to be recorded, it records it and runs op again, a few times at most.
 func (l *Library) change(op func(*repository) error) error {
 	repo, err := l.ready()
 	if err != nil {
@@ -370,8 +372,9 @@ func (l *Library) change(op func(*repository) error) error {
 }
 
 // write commits a recipe and puts data in its file, or removes the file if data
-// is nil. current is what the file held, nil if there was none: if it holds
-// something else by now, nothing is changed and the answer is errChanged.
+// is nil. current is what the caller read in the file, nil if there was none.
+// Nothing is changed, and the answer is errChanged, if the file holds something
+// else by now, or anything that the last commit does not.
 func (l *Library) write(repo *repository, id string, current, data []byte, message, author string) error {
 	return l.commit(repo, map[string][]byte{id + extension: data}, message, author, func() error {
 		if l.beforeRename != nil {
@@ -383,6 +386,13 @@ func (l *Library) write(repo *repository, id string, current, data []byte, messa
 		}
 		if (now == nil) != (current == nil) || !bytes.Equal(now, current) {
 			return errChanged
+		}
+		// repo is still at the commit before this one. What the caller read may
+		// itself be newer than what was recorded.
+		if now != nil {
+			if e, err := repo.tree.FindEntry(id + extension); err != nil || e.Hash != blobHash(now) {
+				return errChanged
+			}
 		}
 		if data != nil {
 			return l.replace(l.path(id), data)
@@ -487,7 +497,7 @@ func (l *Library) ids() ([]string, error) {
 		// Somebody may be waiting for this one to appear.
 		kind := strings.ToLower(filepath.Ext(name))
 		if f.Type().IsRegular() && !strings.HasPrefix(name, ".") && (kind == extension || kind == ".yml") {
-			if _, told := l.ignored.LoadOrStore(name, true); !told {
+			if _, told := l.warned.LoadOrStore(name, true); !told {
 				slog.Warn("ignoring a file: a recipe's name is lower-case letters, digits and hyphens, ending .yaml", "file", name)
 			}
 		}
@@ -626,6 +636,9 @@ func (l *Library) ready() (*repository, error) {
 // sweep records in one commit every recipe file that was written or removed
 // outside the app. A file that cannot be read is left as last recorded.
 func (l *Library) sweep(repo *repository) error {
+	if l.onSweep != nil {
+		defer l.onSweep()()
+	}
 	ids, err := l.ids()
 	if err != nil {
 		return err
@@ -635,7 +648,9 @@ func (l *Library) sweep(repo *repository) error {
 		data, err := l.read(id)
 		if err != nil {
 			if !errors.Is(err, ErrNotFound) {
-				slog.Warn("cannot record a recipe file in history", "error", err)
+				if _, told := l.warned.LoadOrStore(id+extension, true); !told {
+					slog.Warn("cannot record a recipe file in history", "error", err)
+				}
 			}
 			continue
 		}
