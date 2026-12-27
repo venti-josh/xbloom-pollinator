@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ import (
 func TestHome(t *testing.T) {
 	site(t, func(r *rig) {
 		page := r.get("/")
-		r.wantWords(page, "Connected", "Ready to brew", "A Unknown", "B Unknown", "C Unknown", "four", "15 g", "240 ml", "grind 60", "Let the app connect")
+		r.wantWords(page, "Connected", "Ready to brew", "On the dials", "What’s on A, B and C isn’t known", "Choose recipes", "four", "15 g", "240 ml", "grind 60", "Let the xBloom app connect")
 		r.wantNoWords(page, "Try now", "Take it back")
 		r.getStatus("/nothing", http.StatusNotFound)
 	})
@@ -45,10 +46,11 @@ func TestStatusNeverClaimsAConnection(t *testing.T) {
 func TestReleaseAndTakeBack(t *testing.T) {
 	site(t, func(r *rig) {
 		r.clock.Advance(6*time.Hour + 2*time.Minute - 3*time.Second)
+		form := r.consent("one")
 		page := r.follow("/release", url.Values{})
-		r.wantWords(page, "Released to the app since 14:02", "until 16:02", "Take it back")
-		r.wantNoWords(page, "Connected", "Let the app connect")
-		r.wantNotice(r.follow("/brew", r.consent("one")))
+		r.wantWords(page, "The xBloom app has it", "Since 14:02, until 16:02", "Take it back")
+		r.wantNoWords(page, "Connected", "Let the xBloom app connect")
+		r.wantWords(r.follow("/brew", form), "The xBloom app has it", "Take it back")
 		r.post("/acquire", url.Values{})
 		r.clock.Advance(3 * time.Second)
 		r.wantWords(r.get("/"), "Connected")
@@ -58,7 +60,7 @@ func TestReleaseAndTakeBack(t *testing.T) {
 func TestReleaseIsRefusedWhileBrewing(t *testing.T) {
 	site(t, func(r *rig) {
 		r.post("/brew", r.consent("one"))
-		r.wantNoWords(r.get("/"), "Let the app connect")
+		r.wantNoWords(r.get("/"), "Let the xBloom app connect")
 		r.wantNotice(r.follow("/release", url.Values{}))
 		if _, _, released := r.svc.Released(); released {
 			r.Error("released")
@@ -86,8 +88,8 @@ func TestDial(t *testing.T) {
 		form := r.opened("one")
 		form.Set("dose", "16")
 		r.post("/recipes/one", form)
-		r.post("/recipes/three/delete", url.Values{})
-		r.wantWords(r.get("/"), "Edited since", "Update", "Deleted from your recipes")
+		r.delete("three")
+		r.wantWords(r.get("/"), "Edited since. This dial has the older version", "Update", "Deleted from your recipes", "Get it back")
 	})
 }
 
@@ -100,7 +102,7 @@ func TestStaleDial(t *testing.T) {
 		r.m.PowerOn()
 		r.clock.Advance(time.Minute)
 		page := r.get("/")
-		r.wantWords(page, "The dial may have changed since the Pi last wrote it", "Write all three again")
+		r.wantWords(page, "The dials may have changed since the Pi last wrote them", "Write all three again")
 		r.post("/dial", url.Values{})
 		r.wantNoWords(r.get("/"), "may have changed", "Write all three again")
 		r.wantBrews(0)
@@ -294,9 +296,10 @@ func TestSaveDoesNotOverwriteSomeoneElse(t *testing.T) {
 func TestDeletedRecipeInAnOldTab(t *testing.T) {
 	site(t, func(r *rig) {
 		form, brew := r.opened("one"), r.consent("one")
-		r.wantWords(r.follow("/recipes/one/delete", url.Values{}), "one is deleted", "Get it back")
+		base := url.Values{"base": {form.Get("base")}}
+		r.wantWords(r.follow("/recipes/one/delete", base), "one is deleted", "Get it back")
 		r.wantWords(r.getStatus("/recipes/one", http.StatusNotFound), "was deleted", "Get it back")
-		r.wantWords(r.follow("/recipes/one/delete", url.Values{}), "already deleted")
+		r.wantWords(r.follow("/recipes/one/delete", base), "That recipe is deleted", "Get it back")
 		if to := r.post("/brew", brew); !strings.HasPrefix(to, "/?") {
 			r.Errorf("sent to %s", to)
 		}
@@ -331,7 +334,7 @@ func TestHistory(t *testing.T) {
 			r.Error("the page shows a commit message")
 		}
 		versions, _ := r.lib.History("one")
-		r.post("/recipes/one/restore", url.Values{"hash": {versions[1].Hash}})
+		r.post("/recipes/one/restore", url.Values{"hash": {versions[1].Hash}, "base": {baseField.FindStringSubmatch(page)[1]}})
 		if got := r.recipe("one"); got.DoseG != 16 {
 			r.Errorf("dose = %v", got.DoseG)
 		}
@@ -351,7 +354,7 @@ func TestLibraryThatCannotBeWritten(t *testing.T) {
 		if !strings.Contains(page, `value="55"`) || strings.Contains(page, r.dir) {
 			r.Error("what was typed is gone, or the page shows a path")
 		}
-		r.wantWords(r.follow("/recipes/one/delete", url.Values{}), "couldn’t be saved to the memory card")
+		r.wantWords(r.follow("/recipes/one/delete", url.Values{"base": {form.Get("base")}}), "couldn’t be saved to the memory card")
 	})
 }
 
@@ -416,21 +419,44 @@ const shareLink = "https://share-h5.xbloom.com/?id=MADEUP"
 func TestImport(t *testing.T) {
 	site(t, func(r *rig) {
 		page := r.follow("/import", url.Values{"link": {shareLink}})
-		r.wantWords(page, "Nothing is saved yet", "bypass water at 72 °C", "Dose must be a whole number", "Choose a temperature", "Temperature must be from")
+		boiling := "Pour 1 is set to boiling"
+		r.wantWords(page, "Not saved yet. Check these first", "bypass water at 72 °C", "Dose must be a whole number", "Temperature must be from")
 		if !strings.Contains(page, `value="25"`) || !strings.Contains(page, `action="/recipes"`) {
 			r.Error("the editor is not filled in")
 		}
-		if strings.Index(page, `name="notes"`) > strings.Index(page, `name="dose"`) {
-			r.Error("the notes come after the numbers")
+		if at := strings.Index(page, boiling); at < strings.Index(page, "<legend>Pour 1") || at > strings.Index(page, "<legend>Pour 2") || strings.Count(page, boiling) != 1 {
+			r.Error("what is about the first pour is not inside it, once")
+		}
+		notes := func(page string) string {
+			_, rest, _ := strings.Cut(page, `<textarea id="notes"`)
+			text, _, _ := strings.Cut(rest[strings.Index(rest, ">")+1:], "</textarea>")
+			return strings.TrimSpace(text)
+		}
+		// Only what makes the coffee differ for good is worth keeping.
+		if got := notes(page); !strings.HasPrefix(got, "xBloom also adds 9 ml of bypass water") || strings.Contains(got, "\n") {
+			r.Errorf("notes = %q", got)
 		}
 		if r.count() != 4 {
 			r.Error("it was saved")
+		}
+
+		// What there is to check stays while he corrects, with its own pour.
+		form := recipeForm("Theirs")
+		form.Set("dose", "25")
+		form.Set("imported", importedField.FindStringSubmatch(page)[1])
+		form.Set("pours[1].from", "1")
+		page = r.follow("/recipes", form)
+		r.wantWords(page, "Nothing was saved", "bypass water")
+		if strings.Index(page, boiling) < strings.Index(page, "<legend>Pour 2") {
+			r.Error("the warning did not go with its pour")
 		}
 	}, shared(t, func(vo map[string]any) {
 		vo["dose"], vo["isEnableBypassWater"] = 25.0, 1.0
 		vo["pourList"].([]any)[0].(map[string]any)["temperature"] = 98.0
 	}))
 }
+
+var importedField = regexp.MustCompile(`name="imported" value="([^"]+)"`)
 
 func TestImportFailures(t *testing.T) {
 	site(t, func(r *rig) {

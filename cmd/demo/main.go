@@ -28,7 +28,7 @@ import (
 	"github.com/venti-josh/xbloom-pollinator/internal/web"
 )
 
-var states = []string{"ready", "off", "released", "armed", "brewing", "agent", "unknown-state", "inferred", "slow", "no-water", "stale-dial", "unknown-dial", "empty", "damaged"}
+var states = []string{"ready", "off", "released", "armed", "brewing", "agent", "unknown-state", "inferred", "slow", "no-water", "stale-dial", "unknown-dial", "empty", "damaged", "unconfirmed", "stuck", "deleted"}
 
 func main() {
 	port := flag.Int("port", 8080, "the port on 127.0.0.1")
@@ -75,7 +75,11 @@ func run(port int, state string, brewTime time.Duration, shared string) error {
 	if err != nil {
 		return err
 	}
-	owner := link.NewOwner(machine, clock)
+	var transport link.Transport = machine
+	if state == "stuck" {
+		transport = hung{machine}
+	}
+	owner := link.NewOwner(transport, clock)
 	svc, err := core.New(lib, owner, statePath, clock)
 	if err != nil {
 		return err
@@ -86,7 +90,7 @@ func run(port int, state string, brewTime time.Duration, shared string) error {
 	go func() { owner.Run(running); close(ended) }()
 	defer func() { svc.Close(); end(); <-ended }()
 
-	if err := begin(stop, machine, owner, svc, state); err != nil {
+	if err := begin(stop, machine, owner, svc, lib, state); err != nil {
 		return fmt.Errorf("could not begin with %q: %w", state, err)
 	}
 
@@ -109,16 +113,19 @@ func run(port int, state string, brewTime time.Duration, shared string) error {
 	return server.Shutdown(limit)
 }
 
-// begin brings the machine and the dial to where the demo starts.
-func begin(ctx context.Context, m *fakemachine.Machine, o *link.Owner, svc *core.Service, state string) error {
+// begin brings the machine and the dials to where the demo starts.
+func begin(ctx context.Context, m *fakemachine.Machine, o *link.Owner, svc *core.Service, lib *library.Library, state string) error {
 	if state == "off" || state == "empty" {
 		return nil
+	}
+	if state == "stuck" {
+		return until(ctx, time.Minute, func() bool { return o.Status().Note == link.NoteStuck })
 	}
 	if err := connected(ctx, o); err != nil {
 		return err
 	}
 	switch state {
-	case "ready", "no-water", "slow", "stale-dial", "brewing", "agent":
+	case "ready", "no-water", "slow", "stale-dial", "brewing", "agent", "unconfirmed", "deleted":
 		if err := svc.PutOnDial(ctx, [3]string{"morning-v60", "ethiopia-light", "decaf-evening"}, "owner"); err != nil {
 			return err
 		}
@@ -135,11 +142,32 @@ func begin(ctx context.Context, m *fakemachine.Machine, o *link.Owner, svc *core
 	case "stale-dial":
 		m.DropAfter(3)
 		if err := svc.PutOnDial(ctx, [3]string{}, "owner"); !errors.Is(err, core.ErrPresetsNotSaved) {
-			return fmt.Errorf("the dial is not stale: %w", err)
+			return fmt.Errorf("the dials are not stale: %w", err)
 		}
 		m.PowerOff()
 		m.PowerOn()
 		return connected(ctx, o)
+	case "deleted":
+		for _, id := range []string{"ethiopia-light", "small-cup", "shop-ground"} {
+			if err := lib.Delete(id, "owner"); err != nil {
+				return err
+			}
+		}
+	case "unconfirmed": // the machine goes silent, and last said that it rests
+		m.Set(func(b *fakemachine.Behavior) { b.Mute = true })
+		token, err := svc.BrewToken("morning-v60")
+		if err != nil {
+			return err
+		}
+		brewed := make(chan struct{})
+		go func() { svc.Brew(ctx, "morning-v60", token, true, "owner"); close(brewed) }()
+		defer func() { <-brewed }()
+		if err := until(ctx, 20*time.Second, svc.MayBeLoaded); err != nil {
+			return err
+		}
+		if err := svc.Cancel(ctx); !errors.Is(err, core.ErrCancelUnconfirmed) {
+			return fmt.Errorf("the cancel was confirmed: %w", err)
+		}
 	case "brewing", "agent":
 		author := map[string]string{"brewing": "owner", "agent": "agent:kitchen-helper"}[state]
 		token, err := svc.BrewToken("morning-v60")
@@ -151,15 +179,27 @@ func begin(ctx context.Context, m *fakemachine.Machine, o *link.Owner, svc *core
 	return nil
 }
 
-func connected(ctx context.Context, o *link.Owner) error {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+// hung is a Bluetooth stack that never comes back from a call.
+type hung struct{ *fakemachine.Machine }
+
+func (hung) Write(context.Context, []byte) error { select {} }
+
+func until(ctx context.Context, limit time.Duration, done func() bool) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	for o.Status().Link != link.Connected {
+	for !done() {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(50 * time.Millisecond):
 		}
+	}
+	return nil
+}
+
+func connected(ctx context.Context, o *link.Owner) error {
+	if err := until(ctx, 20*time.Second, func() bool { return o.Status().Link == link.Connected }); err != nil {
+		return err
 	}
 	select { // the machine's own first words
 	case <-ctx.Done():

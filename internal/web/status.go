@@ -28,14 +28,17 @@ type Status struct {
 	Headline string `json:"headline"`
 	Detail   string `json:"detail"`
 	Brew     string `json:"brew"`    // which one, and who started it
+	Name     string `json:"name"`    // of the recipe that Cancel is about, if it is ours
 	Outcome  string `json:"outcome"` // what is to be known about its end
 	Weights  string `json:"weights"`
 	Note     string `json:"note"`
 
 	Cancel  bool   `json:"cancel"`  // something could be loaded, brewing or unknown
+	Ready   bool   `json:"ready"`   // a brew can be confirmed now
+	Free    bool   `json:"free"`    // nothing is in the way of offering one
 	Release bool   `json:"release"` // the app can be let in
 	Acquire string `json:"acquire"` // what the button says
-	Dial    string `json:"dial"`    // changes when the dial was written
+	Dial    string `json:"dial"`    // changes when the dials were written
 }
 
 // snapshot is what a Status is made of.
@@ -46,6 +49,8 @@ type snapshot struct {
 	since    time.Time     // of a release
 	until    time.Time
 	released bool
+	loaded   bool // see core.MayBeLoaded
+	total    int  // the water of the activity's recipe in ml, 0 if not known
 	// Calls from the page that have not returned. The core's activity begins a
 	// moment after a Brew or PutOnDial does.
 	starting, writing, cancelling bool
@@ -53,9 +58,29 @@ type snapshot struct {
 
 func (s *server) look() snapshot {
 	x := snapshot{now: s.now(), link: s.owner.Status(), starting: s.starting.Load() > 0, writing: s.writing.Load() > 0, cancelling: s.cancelling.Load() > 0}
-	x.activity, _ = s.svc.Activity()
+	x.activity, _ = s.svc.Activity() // before MayBeLoaded, which says why
+	x.loaded = s.svc.MayBeLoaded()
+	x.total = s.waterOf(x.activity)
 	x.since, x.until, x.released = s.svc.Released()
 	return x
+}
+
+// waterOf is how much water a brew takes. The status asks every second, so it is
+// looked up once for each brew, while the recipe is still the one that was
+// confirmed.
+func (s *server) waterOf(a core.Activity) int {
+	if a.Kind != core.KindBrew {
+		return 0
+	}
+	s.water.Lock()
+	defer s.water.Unlock()
+	if !s.water.brew.Equal(a.Started) {
+		s.water.brew, s.water.ml = a.Started, 0
+		if e, err := s.lib.Get(a.RecipeID); err == nil {
+			s.water.ml = water(e.Recipe)
+		}
+	}
+	return s.water.ml
 }
 
 var stateNames = map[protocol.State]string{
@@ -87,23 +112,36 @@ func (x snapshot) view() Status {
 	atRest := connected && !x.link.StateInferred && harmless(m.State)
 	lost := brew && ended && (a.Outcome == core.LinkLost || a.Outcome == core.Unknown)
 	unwatched := x.link.Note == link.NoteBrew && x.now.Sub(x.link.Since) < recent
-	writing := x.writing || running && a.Kind == core.KindDial
+	sending := running && a.Kind == core.KindDial // it begins right before the first frame
+	writing := x.writing || sending
+	maybe := x.loaded && !running // the activity is over, and the recipe may not be
 
 	switch {
 	case x.cancelling:
 		v.Tone, v.Headline, v.Detail = "busy", "Cancelling…", "This can take 10 seconds."
+	case sending:
+		v.Tone, v.Headline, v.Detail = "busy", "Writing the dials", "This takes a few seconds. Leave the machine on."
 	case writing:
-		v.Tone, v.Headline, v.Detail = "busy", "Writing the dial", "This takes a few seconds. Leave the machine on."
+		v.Tone, v.Headline, v.Detail = "busy", "Preparing to write the dials", "Leave the machine on."
 	case brew && running && a.Detail != "": // it says that it rests, too soon to be believed
 		v.Tone, v.Headline, v.Detail = "busy", "Not sure the brew has ended", ""
 	case (x.starting || brew && running) && !(connected && (m.State == protocol.Brewing || m.State == protocol.Paused)):
-		v.Tone, v.Headline, v.Detail = "busy", "Starting the brew", "This can take up to 40 seconds."
+		v.Tone, v.Headline, v.Detail = "busy", starting, startingDetail
+	case maybe && connected && (x.link.StateInferred || harmless(m.State) || m.State == protocol.Unknown):
+		// It said so before, or has not said anything since.
+		v.Tone, v.Headline, v.Detail = "busy", "A recipe may be loaded", "It could still start. Cancel it, or stop it at the machine."
+	case maybe && !connected:
+		v.Detail = "A recipe may be loaded, and could still start. Look at the machine."
 	}
 	if brew {
-		v.brewWords(x, running, ended, atRest)
+		v.brewWords(x, running, ended, atRest && !maybe)
 	}
 	if connected && (m.State == protocol.Brewing || m.State == protocol.Paused || m.State == protocol.Done) && m.WaterG >= 1 {
-		v.Weights = fmt.Sprintf("Water %.0f g · Cup %.0f g", m.WaterG, m.CoffeeG)
+		of := ""
+		if x.total > 0 && brew && (running || ended && a.Outcome == core.Done && m.State == protocol.Done) {
+			of = fmt.Sprintf(" of %d", x.total)
+		}
+		v.Weights = fmt.Sprintf("Water %.0f%s g · Cup %.0f g", m.WaterG, of, m.CoffeeG)
 	}
 	switch x.link.Note {
 	case link.NoteBrew:
@@ -114,7 +152,7 @@ func (x snapshot) view() Status {
 		if !atRest {
 			v.Note = x.link.Note + "."
 		}
-	case "":
+	case "", link.NoteStuck:
 	default:
 		v.Note = x.link.Note + "."
 	}
@@ -124,15 +162,22 @@ func (x snapshot) view() Status {
 	} else {
 		v.Cancel = lost || unwatched
 	}
-	// The core refuses it while the dial's recipes are on their way, and says so.
-	v.Cancel = v.Cancel || writing || x.starting || x.cancelling || brew && running
+	// The core refuses it while the recipes for the dials are on their way, and says so.
+	v.Cancel = v.Cancel || writing || x.starting || x.cancelling || brew && running || x.loaded
+	if brew && (running || x.loaded || v.Brew != "") {
+		v.Name = a.RecipeName
+	}
 	switch {
 	case x.released || x.link.Link == link.Released || x.link.Link == link.Releasing:
 		v.Acquire = "Take it back"
-	case x.link.Link == link.MachineOff:
+	case x.link.Link == link.MachineOff && x.link.Note != link.NoteStuck:
 		v.Acquire = "Try now"
 	}
-	v.Release = !x.released && !running && !writing && !x.starting && !x.cancelling && !(connected && pouring(m.State))
+	idle := !x.loaded && !running && !writing && !x.starting && !x.cancelling
+	v.Release = idle && !x.released && x.link.Note != link.NoteStuck && !(connected && held(m.State))
+	rests := connected && (m.State == protocol.Idle || m.State == protocol.AutoSelector)
+	v.Ready = idle && !x.released && rests // as the core sees it, also if that is only inferred
+	v.Free = idle && (v.Ready || !v.Cancel)
 	if a.Kind == core.KindDial && !running {
 		v.Dial = a.Ended.UTC().Format(time.RFC3339Nano)
 	}
@@ -142,6 +187,10 @@ func (x snapshot) view() Status {
 // linkWords is for a machine that is not connected: nothing is known of it.
 func (v *Status) linkWords(x snapshot) {
 	v.Tone = "off"
+	if x.link.Note == link.NoteStuck {
+		v.Tone, v.Headline, v.Detail = "bad", "Bluetooth is stuck", "The Pi is starting it again. This takes a minute."
+		return
+	}
 	switch x.link.Link {
 	case link.Connecting:
 		v.Headline, v.Tone = "Connecting…", "busy"
@@ -152,15 +201,17 @@ func (v *Status) linkWords(x snapshot) {
 			v.Headline, v.Tone = "Taking the machine back…", "busy"
 			return
 		}
-		v.Headline = "Released to the app since " + clock(x.since, x.now)
-		v.Detail = "Until you take it back."
+		v.Headline = "The xBloom app has it"
+		v.Detail = "Since " + clock(x.since, x.now) + ", until you take it back."
 		if !x.until.IsZero() {
-			v.Detail = "Until you take it back, or until " + clock(x.until, x.now) + "."
+			v.Detail = "Since " + clock(x.since, x.now) + ", until " + clock(x.until, x.now) + "."
 		}
 	case link.Releasing:
 		v.Headline, v.Tone = "Letting go of the machine…", "busy"
 	}
 }
+
+const starting, startingDetail = "Starting the brew", "This can take up to 40 seconds."
 
 func (v *Status) brewWords(x snapshot, running, ended, atRest bool) {
 	a := x.activity
@@ -206,11 +257,11 @@ func machineWords(m protocol.Event) (headline, detail, tone string) {
 	case protocol.Paused:
 		return "Paused", "", "busy"
 	case protocol.Done:
-		return "Coffee is ready", "", "ok"
+		return "Coffee is ready", "Lift the cup to brew another.", "ok"
 	case protocol.SavingPresets:
-		return "Saving the dial", "If the machine shows RETRY, try turning it off and on.", "busy"
+		return "Saving the dials", "If the machine shows RETRY, try turning it off and on.", "busy"
 	case protocol.PresetsSaved:
-		return "The dial is saved", "", "ok"
+		return "The dials are saved", "", "ok"
 	case protocol.Error:
 		switch m.ErrorCode {
 		case 0x0C:
@@ -233,9 +284,13 @@ func harmless(s protocol.State) bool {
 	return false
 }
 
-// pouring is a state in which the core does not let go of the machine.
-func pouring(s protocol.State) bool {
-	return s == protocol.AwaitingConfirm || s == protocol.Brewing || s == protocol.Paused
+// held is a state in which the core does not let go of the machine.
+func held(s protocol.State) bool {
+	switch s {
+	case protocol.Armed, protocol.Loading, protocol.AwaitingConfirm, protocol.Brewing, protocol.Paused:
+		return true
+	}
+	return false
 }
 
 // who names an author to the owner.

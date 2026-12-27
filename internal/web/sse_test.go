@@ -126,7 +126,7 @@ func TestReleaseShowsInEvents(t *testing.T) {
 		s.events()
 		r.post("/release", url.Values{})
 		time.Sleep(time.Second)
-		if got := s.events(); !strings.Contains(got, "Released to the app since") {
+		if got := s.events(); !strings.Contains(got, "The xBloom app has it") {
 			r.Errorf("events = %q", got)
 		}
 		s.leave()

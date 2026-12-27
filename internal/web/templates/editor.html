@@ -4,10 +4,10 @@
 
 {{define "choose"}}<label class="field"><span>{{.Label}}</span><select{{template "attributes" .}}>{{range .Choices}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Text}}</option>{{end}}</select></label>{{end}}
 
-{{define "errors"}}{{range .}}<p class="error" id="error-{{.Field}}">{{.Message}}</p>
+{{define "errors"}}{{range .}}<p class="error" id="error-{{.Field}}">{{tie .Message}}</p>
 {{end}}{{end}}
 
-{{define "notes"}}<label class="field{{if .Imported}} check-notes{{end}}"><span>{{if .Imported}}From xBloom. Check these before you save{{else}}Notes{{end}}</span>
+{{define "notes"}}<label class="field"><span>Notes</span>
 <textarea id="notes" name="notes" rows="{{.Rows}}">
 {{with .Text "notes" ""}}{{.Value}}{{end}}</textarea></label>
 {{end}}
@@ -15,17 +15,19 @@
 {{define "editor"}}{{template "top" .}}{{with .Body}}<main class="narrow editor">
 <header class="bar">{{template "back"}}
 <h1 class="hidden-title">{{$.Title}}</h1>
-<button class="primary" form="recipe">Save</button></header>
-{{if .Imported}}{{if not $.Notice.Text}}<p class="notice">Nothing is saved yet.</p>
-{{end}}{{end}}{{template "notice" $}}{{if not (or .ID .Imported)}}<form method="post" action="/import" class="import" data-wait="Asking xBloom…" data-lost="The Pi didn’t answer. Try again.">
+<button class="primary" form="recipe">Save</button>
+<p id="said" class="error" role="alert" hidden></p></header>
+{{template "notice" $}}{{if not (or .ID .Imported)}}<form method="post" action="/import" class="import" data-wait="Asking xBloom…" data-lost="The Pi didn’t answer. Try again.">
 <label class="field"><span>Bring one in from xBloom</span><input name="link" value="{{.Link}}" placeholder="Paste a share link" autocomplete="off" inputmode="url" required{{if .LinkErr}} aria-invalid="true" aria-describedby="error-link"{{end}}></label>
 <button>Import</button>
 {{with .LinkErr}}<p class="error" id="error-link">{{.}}</p>{{end}}
 </form>
-{{end}}<form id="recipe" method="post" action="/recipes{{with .ID}}/{{.}}{{end}}">
-{{with .Base}}<input type="hidden" name="base" value="{{.}}">
-{{end}}{{if .Imported}}<input type="hidden" name="imported" value="yes">
-{{template "notes" .}}{{end}}{{template "input" .Text "name" "Name"}}
+{{end}}<form id="recipe" method="post" action="/recipes{{with .ID}}/{{.}}{{end}}" data-wait="Saving…" data-say="said" data-lost="The Pi didn’t answer, so this may not be saved. Tap Save again: that is safe."{{if and .Unsaved (not .LinkErr)}} data-unsaved{{end}}>
+{{if .ID}}<input type="hidden" name="id" value="{{.ID}}">
+<input type="hidden" name="base" value="{{.Base}}">
+{{else}}<input type="hidden" name="key" value="{{.Key}}">
+{{end}}{{with .Imported}}<input type="hidden" name="imported" value="{{.}}">
+{{end}}{{template "input" .Text "name" "Name"}}
 {{template "errors" .Errors "name"}}<div class="fields three">
 {{template "input" .Number "dose" "Dose, g"}}
 {{template "input" .Number "grind" "Grind"}}
@@ -37,7 +39,9 @@
 {{range .Pours}}<fieldset class="pour">
 <legend>Pour {{.Number}}</legend>
 <button class="remove" name="do" value="remove:{{.Index}}" formnovalidate{{if .Only}} hidden{{end}}>Remove</button>
-<div class="fields">
+{{if .From}}<input type="hidden" name="{{printf "pours[%d].from" .Index}}" value="{{.From}}">
+{{end}}{{range .Notes}}<p class="warning">{{tie .}}</p>
+{{end}}<div class="fields">
 {{template "input" .Volume}}
 {{template "input" .Temp}}
 {{template "input" .Pause}}
@@ -48,14 +52,14 @@
 {{template "errors" .Errors}}</fieldset>
 {{end}}</div>
 <button class="add" name="do" value="add" formnovalidate>Add a pour</button>
-{{if not .Imported}}{{template "notes" .}}{{end}}</form>
+{{template "notes" .}}</form>
 {{if not .Unsaved}}{{with .ID}}<section class="actions" id="actions">
-<a class="button primary brew" href="/recipes/{{.}}/brew">Brew</a>
-<form method="post" action="/dial" data-wait="Writing the dial…" class="letters"><span>Put on the dial</span>
+<a class="button primary brew" href="/recipes/{{.}}/brew" data-show="free"{{if not $.Status.Free}} hidden{{end}}>Brew</a>
+<form method="post" action="/dial" data-wait="Writing $…" data-limit="60" class="letters"><span data-busy>Put on dial</span>
 <button name="a" value="{{.}}">A</button><button name="b" value="{{.}}">B</button><button name="c" value="{{.}}">C</button></form>
 <a class="button" href="/recipes/new?from={{.}}">Duplicate</a>
 <a class="button" href="/recipes/{{.}}/history">History</a>
-<form method="post" action="/recipes/{{.}}/delete"><button class="delete">Delete</button></form>
+<form method="post" action="/recipes/{{.}}/delete" data-wait="Deleting…"><input type="hidden" name="base" value="{{$.Body.Base}}"><button class="delete">Delete</button></form>
 </section>
 {{end}}{{end}}</main>{{end}}
-{{template "bottom"}}{{end}}
+{{template "bottom" .}}{{end}}

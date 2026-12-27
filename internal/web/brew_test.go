@@ -87,7 +87,7 @@ func TestTwoTabsBrewOnce(t *testing.T) {
 	site(t, func(r *rig) {
 		a, b := r.consent("one"), r.consent("two")
 		first := r.begin(request("POST", "/brew", a))
-		r.wantNotice(r.follow("/brew", b))
+		r.wantWords(r.follow("/brew", b), "Starting the brew", "one · started by you")
 		r.wait(first)
 		r.wantBrews(1)
 	})
@@ -95,18 +95,20 @@ func TestTwoTabsBrewOnce(t *testing.T) {
 
 func TestReplayOfAFailureSaysWhyAgain(t *testing.T) {
 	site(t, func(r *rig) {
-		r.m.PowerOff()
-		r.clock.Advance(time.Second)
 		form := r.consent("one")
+		r.m.PowerOff()
+		r.clock.Advance(time.Minute)
 		for range 2 {
 			page := r.follow("/brew", form)
-			r.wantNotice(page)
+			r.wantWords(page, "Machine off or asleep", "Try now")
 			r.wantNoWords(page, core.ErrBadToken.Message)
-			r.wantWords(page, "Cup and water in place")
 		}
 		r.m.PowerOn()
-		r.clock.Advance(2 * time.Minute)
-		r.follow("/brew", form)
+		r.post("/acquire", url.Values{})
+		r.clock.Advance(3 * time.Second)
+		page := r.follow("/brew", form) // the same failure, not another try
+		r.wantNotice(page)
+		r.wantWords(page, "Cup and water in place")
 		r.wantBrews(0)
 	})
 }
@@ -143,7 +145,9 @@ func TestCancelIsThereFromTheFirstMoment(t *testing.T) {
 	offline(t, func(r *rig) {
 		r.m.Set(func(b *fakemachine.Behavior) { b.NoStateReport, b.ShortAck = true, true })
 		r.clock.Advance(3 * time.Second)
-		brew := r.begin(request("POST", "/brew", r.consent("one")))
+		token, err := r.svc.BrewToken("one") // the page would not ask yet
+		must(r.T, err)
+		brew := r.begin(request("POST", "/brew", url.Values{"id": {"one"}, "token": {token}, "confirmed": {"yes"}}))
 		if _, any := r.svc.Activity(); any || !brew.running() {
 			r.Fatal("the test needs a brew that is waiting for the machine")
 		}
@@ -159,6 +163,7 @@ func TestCancelWhateverIsLoaded(t *testing.T) {
 		r.wantNoWords(r.get("/"), "Cancel")
 		r.setState(0x1F)
 		r.wantWords(r.get("/"), "A recipe is loaded", "Cancel")
+		r.wantNoWords(r.get("/"), appButton) // the core would refuse
 		page := r.follow("/cancel", url.Values{})
 		r.wantWords(page, "Nothing is loaded or brewing")
 		r.wantNoWords(page, "Cancel")
@@ -271,7 +276,7 @@ func TestCancelWhileTheDialWriteBegins(t *testing.T) {
 		if !write.running() {
 			r.Fatal("the test needs a write that is waiting for the machine")
 		}
-		r.wantWords(r.get("/"), "Writing the dial", "Cancel")
+		r.wantWords(r.get("/"), "Preparing to write", "Cancel")
 		cancel := r.begin(request("POST", "/cancel", url.Values{}))
 		r.wantNotice(r.get(r.wait(write)))
 		r.wait(cancel)

@@ -205,15 +205,38 @@ func (r *rig) follow(target string, form url.Values) string {
 
 var (
 	tags   = regexp.MustCompile(`(?s)<(script|template|noscript).*?</(script|template|noscript)>|<[^>]*>`)
-	hidden = regexp.MustCompile(`(?s)<(\w+)[^>]* hidden[ >].*?</(\w+)>`)
+	hidden = regexp.MustCompile(`<(\w+)[^>]* hidden(?:>| [^>]*>)`)
 	spaces = regexp.MustCompile(`\s+`)
 )
 
-// words is the text a person can see on a page. Hidden elements hold nothing of
-// their own kind, which is all this can leave out.
+// seen is a page without its hidden elements.
+func seen(page string) string {
+	for {
+		at := hidden.FindStringSubmatchIndex(page)
+		if at == nil {
+			return page
+		}
+		name, end, depth := page[at[2]:at[3]], at[1], 1
+		same := regexp.MustCompile(`</?` + name + `\b[^>]*>`)
+		for depth > 0 {
+			next := same.FindStringIndex(page[end:])
+			if next == nil {
+				return page[:at[0]] // it is never closed
+			}
+			if depth++; page[end+next[0]+1] == '/' {
+				depth -= 2
+			}
+			end += next[1]
+		}
+		page = page[:at[0]] + " " + page[end:]
+	}
+}
+
+// words is the text a person can see on a page.
 func words(page string) string {
-	page = hidden.ReplaceAllString(page, " ")
-	return strings.TrimSpace(spaces.ReplaceAllString(html.UnescapeString(tags.ReplaceAllString(page, " ")), " "))
+	text := spaces.ReplaceAllString(html.UnescapeString(tags.ReplaceAllString(seen(page), " ")), " ")
+	text = strings.ReplaceAll(text, "\u00a0", " ")
+	return strings.TrimSpace(strings.ReplaceAll(text, " ,", ",")) // a comma after bold text
 }
 
 func (r *rig) wantWords(page string, want ...string) {
@@ -236,7 +259,7 @@ func (r *rig) wantNoWords(page string, not ...string) {
 	}
 }
 
-var noticeText = regexp.MustCompile(`(?s)<p class="notice" role="alert">(.+?)</p>`)
+var noticeText = regexp.MustCompile(`(?s)class="notice" role="alert">(.+?)</(p|div)>`)
 
 // wantNotice checks that a page answers for what was just refused. The core
 // words its refusals, and may word them better one day.

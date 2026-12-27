@@ -5,8 +5,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/venti-josh/xbloom-pollinator/internal/core"
@@ -32,10 +34,6 @@ type row struct {
 }
 
 func rowOf(r recipe.Recipe) row {
-	water := 0
-	for _, p := range r.Pours {
-		water += p.VolumeML
-	}
 	size := strconv.Itoa(r.Grind)
 	grind := "grind " + size
 	if r.Grind == 0 {
@@ -45,7 +43,7 @@ func rowOf(r recipe.Recipe) row {
 	if name == "" {
 		name = r.ID
 	}
-	return row{ID: r.ID, Name: name, Dose: strconv.FormatFloat(r.DoseG, 'f', -1, 64) + " g", Water: strconv.Itoa(water) + " ml", Grind: grind, GrindSize: size}
+	return row{ID: r.ID, Name: name, Dose: strconv.FormatFloat(r.DoseG, 'f', -1, 64) + " g", Water: strconv.Itoa(water(r)) + " ml", Grind: grind, GrindSize: size}
 }
 
 type slotView struct {
@@ -68,16 +66,20 @@ type homeView struct {
 	Slots      []slotView
 	Stale      bool
 	AllKnown   bool
+	NoneKnown  bool
 	Choosing   bool // the form is open
 	Recipes    []row
+	Deleted    []deletedView
 	Unreadable bool
 	Agents     bool
 	Hours      []hourChoice
 }
 
+type deletedView struct{ ID, Name, When string }
+
 func (s *server) home(w http.ResponseWriter, r *http.Request) {
 	status := s.look().view()
-	b := homeView{AllKnown: true}
+	b := homeView{AllKnown: true, NoneKnown: true}
 	if err := s.svc.Problem(); err != nil {
 		b.Problem = err.Error()
 	}
@@ -90,14 +92,14 @@ func (s *server) home(w http.ResponseWriter, r *http.Request) {
 		v := slotView{Letter: letter, Field: strings.ToLower(letter), Known: slot.Known}
 		v.Chosen = query.Get(v.Field)
 		b.Choosing = b.Choosing || v.Chosen != ""
-		b.AllKnown = b.AllKnown && slot.Known
+		b.AllKnown, b.NoneKnown = b.AllKnown && slot.Known, b.NoneKnown && !slot.Known
 		if slot.Known {
 			v.Row = rowOf(*slot.Snapshot)
 			switch slot.Library {
 			case core.LibrarySame:
 				v.Brew = true
 			case core.LibraryEdited:
-				v.Note, v.Update = "Edited since. The dial has the older version.", true
+				v.Note, v.Update = "Edited since. This dial has the older version.", true
 			case core.LibraryDeleted:
 				v.Note, v.Deleted = "Deleted from your recipes.", true
 			case core.LibraryUnreadable:
@@ -122,6 +124,18 @@ func (s *server) home(w http.ResponseWriter, r *http.Request) {
 		}
 		b.Recipes = append(b.Recipes, v)
 	}
+	for _, d := range s.bin.look(s.lib.Deleted) {
+		// The list can be a little old, and a dial offers its own.
+		listed := slices.ContainsFunc(b.Recipes, func(v row) bool { return v.ID == d.ID }) ||
+			slices.ContainsFunc(b.Slots, func(v slotView) bool { return v.Deleted && v.Row.ID == d.ID })
+		if !listed {
+			name := d.Name
+			if name == "" {
+				name = d.ID
+			}
+			b.Deleted = append(b.Deleted, deletedView{d.ID, name, clock(d.When, s.now())})
+		}
+	}
 
 	settings := s.svc.Settings()
 	b.Agents = settings.AgentStartEnabled
@@ -143,13 +157,13 @@ func (s *server) home(w http.ResponseWriter, r *http.Request) {
 	} else if status.Outcome != "" {
 		n.Text = strings.TrimSpace(strings.Replace(n.Text, status.Outcome, "", 1))
 	}
-	s.render(w, http.StatusOK, "home", page{Title: "xBloom", Notice: n, Status: &status, Body: b})
+	s.render(w, http.StatusOK, "home", page{Title: "xBloom", Notice: n, Status: status, Card: true, Body: b})
 }
 
 func hourText(h int) string {
 	switch h {
 	case 0:
-		return "Until I take it back"
+		return "No limit"
 	case 1:
 		return "1 hour"
 	}
@@ -163,11 +177,7 @@ func (s *server) find(w http.ResponseWriter, id string) (library.Entry, bool) {
 	case err == nil:
 		return e, true
 	case errors.Is(err, library.ErrNotFound):
-		n := notice{Text: noRecipe}
-		if versions, err := s.lib.History(id); err == nil && len(versions) > 0 {
-			n = deletedNotice("This recipe was deleted.", id)
-		}
-		s.message(w, http.StatusNotFound, n)
+		s.message(w, http.StatusNotFound, s.gone("This recipe was deleted.", id))
 	case errors.Is(err, library.ErrBadID):
 		s.message(w, http.StatusNotFound, notice{Text: noRecipe})
 	default:
@@ -177,34 +187,42 @@ func (s *server) find(w http.ResponseWriter, id string) (library.Entry, bool) {
 	return e, false
 }
 
-func deletedNotice(text, id string) notice {
-	return notice{Text: text, Link: recipePath(id) + "/history", LinkText: "Get it back"}
-}
-
 type confirmView struct {
-	Row     row
-	Ground  bool // the coffee is already ground
+	Row    row
+	Ground bool // the coffee is already ground
+	// Shown is unset while something is loaded or brewing: then there is the
+	// status and Cancel, and nothing else.
+	Shown   bool
+	Ready   bool // the question can be asked
 	Token   string
 	Trouble string
 }
 
 // confirm is the step before a brew, and the only place that asks the core for a
-// token. The token comes before the recipe: if somebody edits it in between, the
-// token is for the older one and the core refuses it, rather than being for one
-// that was never shown.
+// token, if the machine can brew. The token comes before the recipe: if somebody
+// edits it in between, the token is for the older one and the core refuses it,
+// rather than being for one that was never shown.
 func (s *server) confirm(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	token, refused := s.svc.BrewToken(id)
+	status := s.look().view()
+	b := confirmView{Ready: status.Ready, Shown: status.Free}
+	var refused error
+	if b.Ready {
+		b.Token, refused = s.svc.BrewToken(id)
+	}
 	e, ok := s.find(w, id)
 	if !ok {
 		return
 	}
-	status := s.look().view()
-	b := confirmView{Row: rowOf(e.Recipe), Ground: e.Recipe.Grind == 0, Token: token}
+	b.Row, b.Ground = rowOf(e.Recipe), e.Recipe.Grind == 0
 	if refused != nil {
 		b.Trouble = refused.Error()
 	}
-	s.render(w, http.StatusOK, "confirm", page{Title: "Brew " + b.Row.Name, Notice: s.noticeOf(r), Status: &status, Body: b})
+	n := s.noticeOf(r)
+	if n.machine && !b.Ready { // the status says why
+		n = notice{}
+	}
+	s.render(w, http.StatusOK, "confirm", page{Title: "Brew " + b.Row.Name, Notice: n, Status: status, Card: true, Asking: b.Token != "", Recipe: id, Body: b})
 }
 
 // attempt is one token on its way through Brew.
@@ -254,9 +272,7 @@ func (s *server) start(r *http.Request, a *attempt, id, token string) {
 	defer close(a.done)
 	a.err = core.ErrNotAcknowledged // if Brew panics
 	before, _ := s.svc.Activity()
-	s.starting.Add(1)
-	defer s.starting.Add(-1)
-	a.err = s.svc.Brew(r.Context(), id, token, true, owner)
+	a.err = during(&s.starting, func() error { return s.svc.Brew(r.Context(), id, token, true, owner) })
 	after, _ := s.svc.Activity()
 	a.shown = after.Kind == core.KindBrew && after.RecipeID == id && after.Author == owner && !after.Started.Equal(before.Started)
 	if a.err != nil {
@@ -269,37 +285,51 @@ func (s *server) start(r *http.Request, a *attempt, id, token string) {
 func (s *server) notBrewed(w http.ResponseWriter, r *http.Request, id string, err error) {
 	switch _, missing := s.lib.Get(id); {
 	case missing == nil:
-		s.tell(w, r, recipePath(id)+"/brew", notice{Text: err.Error()})
+		machine := errors.Is(err, core.ErrMachineOff) || errors.Is(err, core.ErrNotReady) || errors.Is(err, core.ErrBusy)
+		s.tell(w, r, recipePath(id)+"/brew", notice{Text: err.Error(), machine: machine})
 	case errors.Is(missing, library.ErrNotFound):
-		s.tell(w, r, "/", deletedNotice("That recipe was deleted, so nothing was brewed.", id))
+		s.tell(w, r, "/", s.gone("That recipe was deleted, so nothing was brewed.", id))
 	default:
 		s.tell(w, r, "/", notice{Text: err.Error()})
 	}
 }
 
+// during counts a call that is going on, for the status.
+func during(n *atomic.Int32, call func() error) error {
+	n.Add(1)
+	defer n.Add(-1)
+	return call()
+}
+
 func (s *server) cancel(w http.ResponseWriter, r *http.Request) {
 	before, _ := s.svc.Activity()
 	writing := s.writing.Load() > 0
-	s.cancelling.Add(1)
-	err := s.svc.Cancel(r.Context())
-	s.cancelling.Add(-1)
+	err := during(&s.cancelling, func() error { return s.svc.Cancel(r.Context()) })
 	after, _ := s.svc.Activity()
+	text, said := "", false // by the status
 	switch {
 	case err != nil:
 		slog.Warn("a cancel was not confirmed", "reason", err)
-		if after.Kind == core.KindBrew && after.Detail == err.Error() {
-			break // the status says it
-		}
-		s.tell(w, r, "/", notice{Text: err.Error()})
-		return
+		text = err.Error()
+		said = after.Kind == core.KindBrew && after.Detail == text
 	case writing:
-		s.tell(w, r, "/", notice{Text: "Writing to the dial was cancelled. Nothing is loaded or brewing."})
-		return
+		text = "Writing to the dials was cancelled. Nothing is loaded or brewing."
 	case before.Kind != core.KindBrew || before.Outcome != core.Running: // it was started at the machine
-		s.tell(w, r, "/", notice{Text: "Nothing is loaded or brewing now."})
-		return
+		text = "Nothing is loaded or brewing now."
 	}
-	send(w, r, "/")
+	switch {
+	case r.PostForm.Has("dose"): // from the editor, without script
+		e := typed(r.PostForm.Get("id"), r.PostForm)
+		if text == "" {
+			text = "The brew was cancelled."
+		}
+		e.Message = notice{Text: text + " What you typed is still here, and not saved."}
+		s.open(w, r, e)
+	case text == "" || said:
+		reply(w, r, "/", text)
+	default:
+		s.tell(w, r, "/", notice{Text: text})
+	}
 }
 
 func (s *server) dial(w http.ResponseWriter, r *http.Request) {
@@ -311,9 +341,7 @@ func (s *server) dial(w http.ResponseWriter, r *http.Request) {
 			chosen.Set(field, ids[i])
 		}
 	}
-	s.writing.Add(1)
-	err := s.svc.PutOnDial(r.Context(), ids, owner)
-	s.writing.Add(-1)
+	err := during(&s.writing, func() error { return s.svc.PutOnDial(r.Context(), ids, owner) })
 	if unknown := (*core.SlotsUnknownError)(nil); errors.As(err, &unknown) {
 		chosen.Set("n", s.notices.put(notice{Text: err.Error()}))
 		send(w, r, "/?"+chosen.Encode())
@@ -362,13 +390,18 @@ func (s *server) awaitRelease(r *http.Request) {
 }
 
 func (s *server) acquire(w http.ResponseWriter, r *http.Request) {
-	s.outcome(w, r, s.svc.Acquire())
+	err := s.svc.Acquire()
+	if id := r.PostForm.Get("id"); id != "" && err == nil { // from the confirm step
+		send(w, r, recipePath(id)+"/brew")
+		return
+	}
+	s.outcome(w, r, err)
 }
 
 // settings changes the ones that are given and leaves the others.
 func (s *server) settings(w http.ResponseWriter, r *http.Request) {
-	s.saving.Lock()
-	defer s.saving.Unlock()
+	s.setting.Lock()
+	defer s.setting.Unlock()
 	next := s.svc.Settings()
 	switch r.PostForm.Get("agents") {
 	case "on":
@@ -384,93 +417,4 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 		next.ReleaseHours = n
 	}
 	s.outcome(w, r, s.svc.SetSettings(next))
-}
-
-func (s *server) remove(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	name := id
-	if e, err := s.lib.Get(id); err == nil {
-		name = rowOf(e.Recipe).Name
-	}
-	switch err := s.lib.Delete(id, owner); {
-	case err == nil:
-		s.tell(w, r, "/", deletedNotice(name+" is deleted.", id))
-	case errors.Is(err, library.ErrNotFound), errors.Is(err, library.ErrBadID):
-		s.tell(w, r, "/", notice{Text: "That recipe was already deleted."})
-	default:
-		slog.Error("could not delete a recipe", "id", id, "error", err)
-		s.tell(w, r, recipePath(id), notice{Text: cardTrouble})
-	}
-}
-
-type versionView struct {
-	Hash, What, Who, When string
-	Current               bool
-}
-
-type historyView struct {
-	ID, Name string
-	Deleted  bool
-	Trouble  string
-	Versions []versionView
-}
-
-func (s *server) history(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	versions, err := s.lib.History(id)
-	e, missing := s.lib.Get(id)
-	if errors.Is(err, library.ErrBadID) || len(versions) == 0 && errors.Is(missing, library.ErrNotFound) {
-		s.message(w, http.StatusNotFound, notice{Text: noRecipe})
-		return
-	}
-	b := historyView{ID: id, Name: id, Deleted: errors.Is(missing, library.ErrNotFound)}
-	if missing == nil {
-		b.Name = rowOf(e.Recipe).Name
-	}
-	if err != nil {
-		slog.Error("could not read the history", "id", id, "error", err)
-		b.Trouble = "The history can’t be read. The recipe itself is not affected."
-	}
-	for i, v := range versions {
-		what, by := "Changed", who(v.Author)
-		switch verb, _, _ := strings.Cut(v.Message, " "); verb {
-		case "Add":
-			what = "Added"
-		case "Restore":
-			what = "Restored"
-		case "Record":
-			what, by = "Changed in the file", "" // by whom is not known
-		}
-		b.Versions = append(b.Versions, versionView{
-			Hash: v.Hash, What: what, Who: by, When: clock(v.When, s.now()),
-			// A file that needs fixing may have been edited since.
-			Current: i == 0 && missing == nil && e.ParseError == "" && len(e.Problems) == 0,
-		})
-	}
-	s.render(w, http.StatusOK, "history", page{Title: "History of " + b.Name, Notice: s.noticeOf(r), Body: b})
-}
-
-func (s *server) restore(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	s.saving.Lock()
-	err := s.lib.Restore(id, r.PostForm.Get("hash"), owner)
-	s.saving.Unlock()
-	invalid := (*recipe.InvalidError)(nil)
-	text := ""
-	switch {
-	case err == nil:
-		send(w, r, recipePath(id))
-		return
-	case errors.Is(err, library.ErrBadID):
-		s.message(w, http.StatusNotFound, notice{Text: noRecipe})
-		return
-	case errors.Is(err, library.ErrNotFound):
-		text = "That version isn’t in the history."
-	case errors.As(err, &invalid):
-		text = "The machine can’t take that version, so it was not restored. " + invalid.Problems[0].Message
-	default:
-		text = "That version couldn’t be restored."
-	}
-	slog.Warn("could not restore a recipe", "id", id, "error", err)
-	s.tell(w, r, recipePath(id)+"/history", notice{Text: text})
 }

@@ -1,8 +1,7 @@
 package web
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/venti-josh/xbloom-pollinator/internal/library"
 	"github.com/venti-josh/xbloom-pollinator/internal/recipe"
@@ -26,31 +26,28 @@ const maxPours = 100
 // what is wrong with it. The fields have the names recipe.FieldError uses.
 type editor struct {
 	ID       string // "" is a new recipe
-	Base     string // the version that was opened; see fingerprint
+	Base     string // the revision that was opened
+	Key      string // of a new recipe's form; see creation
 	values   map[string]string
 	pours    int
 	Problems []recipe.FieldError
 
 	Message  notice
-	Unsaved  bool // it holds what was typed, not what is saved
-	Imported bool // from xBloom, and not saved
+	Unsaved  bool   // it holds what was typed, not what is saved
+	Imported string // from xBloom, and not saved: the name of what is to be known about it
+	notes    []share.Note
 	Link     string
 	LinkErr  string
 }
 
 var (
 	recipeFields = []string{"name", "notes", "dose", "grind", "rpm"}
-	pourFields   = []string{"volume", "temp", "pattern", "agitate", "pause", "flow"}
-	pourField    = regexp.MustCompile(`^pours\[([0-9]{1,6})\]\.[a-z]+$`)
+	// "from" is the number a pour had when it was imported.
+	pourFields = []string{"volume", "temp", "pattern", "agitate", "pause", "flow", "from"}
+	pourField  = regexp.MustCompile(`^pours\[([0-9]{1,6})\]\.[a-z]+$`)
 )
 
 func pourName(i int, field string) string { return fmt.Sprintf("pours[%d].%s", i, field) }
-
-// fingerprint tells one version of a recipe from another.
-func fingerprint(r recipe.Recipe) string {
-	sum := sha256.Sum256(r.YAML())
-	return hex.EncodeToString(sum[:12])
-}
 
 func editorOf(r recipe.Recipe) *editor {
 	e := &editor{values: map[string]string{"name": r.Name, "notes": r.Notes}, pours: len(r.Pours)}
@@ -87,7 +84,7 @@ func editorOf(r recipe.Recipe) *editor {
 
 // typed reads the editor's form. Script can leave gaps in the pours' numbers.
 func typed(id string, form url.Values) *editor {
-	e := &editor{ID: id, Base: form.Get("base"), values: map[string]string{}, Imported: form.Get("imported") != ""}
+	e := &editor{ID: id, Base: form.Get("base"), values: map[string]string{}, Imported: form.Get("imported")}
 	for _, f := range recipeFields {
 		e.values[f] = form.Get(f)
 	}
@@ -179,7 +176,7 @@ func (e *editor) field(name, label string) field {
 	for i, p := range e.Problems {
 		if p.Field == name {
 			f.Wrong = true
-			f.Focus = i == 0 && !e.Imported
+			f.Focus = i == 0 && e.Imported == ""
 		}
 	}
 	return f
@@ -243,6 +240,8 @@ type pourView struct {
 	Index, Number                               int
 	Volume, Temp, Pause, Pattern, Flow, Agitate field
 	Errors                                      []recipe.FieldError
+	From                                        string
+	Notes                                       []string // from the import
 	Only                                        bool
 }
 
@@ -263,13 +262,27 @@ func (e *editor) Pours() []pourView {
 			Index: i, Number: i + 1, Only: e.pours == 1,
 			Volume: e.Number(at("volume"), "Water, ml"),
 			Temp:   e.Number(at("temp"), "Temp, °C"),
-			Pause:  e.Number(at("pause"), "Pause after, s"),
+			Pause:  e.Number(at("pause"), "Pause, s"),
 			Pattern: e.choose(at("pattern"), "Pattern",
 				choice{Value: recipe.Spiral, Text: "Spiral"}, choice{Value: recipe.Ring, Text: "Ring"}, choice{Value: recipe.Center, Text: "Center"}),
 			Flow:    e.choose(at("flow"), "Flow, ml/s", flows...),
 			Agitate: e.field(at("agitate"), "Agitate"),
 			Errors:  e.Errors(names...),
+			From:    e.values[at("from")],
+			Notes:   e.about(e.values[at("from")]),
 		})
+	}
+	return out
+}
+
+// about returns what the import had to say about the pour that had this number
+// then, or about none with "0".
+func (e *editor) about(pour string) []string {
+	var out []string
+	for _, n := range e.notes {
+		if strconv.Itoa(n.Pour) == pour {
+			out = append(out, n.Text)
+		}
 	}
 	return out
 }
@@ -277,17 +290,19 @@ func (e *editor) Pours() []pourView {
 // Total is the water and the ratio, which follow from the other fields.
 func (e *editor) Total() string {
 	r, _ := e.recipe()
-	water := 0
+	ml := 0
 	for _, p := range r.Pours {
-		water += max(p.VolumeML, 0)
+		ml += max(p.VolumeML, 0)
 	}
-	if !(r.DoseG > 0) || water == 0 {
-		return fmt.Sprintf("%d ml", water)
+	if !(r.DoseG > 0) || ml == 0 {
+		return fmt.Sprintf("%d ml", ml)
 	}
-	return fmt.Sprintf("%d ml · 1:%.1f", water, float64(water)/r.DoseG)
+	return fmt.Sprintf("%d ml · ratio 1:%s", ml, strings.TrimSuffix(fmt.Sprintf("%.1f", float64(ml)/r.DoseG), ".0"))
 }
 
-func (s *server) showEditor(w http.ResponseWriter, r *http.Request, e *editor) {
+func (s *server) showEditor(w http.ResponseWriter, r *http.Request, draft *editor) {
+	copied := *draft // which another request may be reading
+	e := &copied
 	title := "New recipe"
 	if e.ID != "" {
 		title = "Edit recipe"
@@ -296,7 +311,23 @@ func (s *server) showEditor(w http.ResponseWriter, r *http.Request, e *editor) {
 	if e.Message.Text != "" {
 		n = e.Message
 	}
-	s.render(w, http.StatusOK, "editor", page{Title: title, Notice: n, Body: e})
+	if e.ID == "" {
+		e.Key = rand.Text()
+	}
+	if e.Imported != "" {
+		e.notes, _ = s.imports.get(e.Imported)
+		n.Items = append(n.Items, e.about("0")...)
+		switch {
+		case n.Text != "":
+		case len(n.Items) > 0:
+			n.Text = "Not saved yet. Check these first"
+		case len(e.notes) > 0 || len(e.Problems) > 0:
+			n.Text = "Not saved yet. Check what is marked below."
+		default:
+			n.Text = "Not saved yet."
+		}
+	}
+	s.render(w, http.StatusOK, "editor", page{Title: title, Notice: n, Editing: true, Body: e})
 }
 
 // draft returns the one the address names. If it is forgotten, it says so on
@@ -351,11 +382,11 @@ func (s *server) editRecipe(w http.ResponseWriter, r *http.Request) {
 			return nil, false
 		}
 		if found.ParseError != "" {
-			s.render(w, http.StatusOK, "broken", page{Title: id, Notice: s.noticeOf(r), Body: broken{id, found.ParseError}})
+			s.render(w, http.StatusOK, "broken", page{Title: id, Notice: s.noticeOf(r), Body: broken{id, found.Revision, found.ParseError}})
 			return nil, false
 		}
 		e := editorOf(found.Recipe)
-		e.ID, e.Base, e.Problems = id, fingerprint(found.Recipe), found.Problems
+		e.ID, e.Base, e.Problems = id, found.Revision, found.Problems
 		return e, true
 	})
 	if ok {
@@ -364,7 +395,7 @@ func (s *server) editRecipe(w http.ResponseWriter, r *http.Request) {
 }
 
 // broken is a file that does not hold a recipe.
-type broken struct{ ID, Why string }
+type broken struct{ ID, Base, Why string }
 
 // open sends the browser to the editor with what was typed.
 func (s *server) open(w http.ResponseWriter, r *http.Request, e *editor) {
@@ -396,36 +427,47 @@ func (s *server) save(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.saving.Lock()
-	defer s.saving.Unlock()
-	if e.ID != "" {
-		now, err := s.lib.Get(e.ID)
-		if errors.Is(err, library.ErrNotFound) {
-			s.saveDeleted(w, r, e)
-			return
-		}
-		// Library.Save has no way to say which version it is to replace. An agent
-		// that saves between this look and the next line is overwritten; its
-		// version is in the history.
-		if err == nil && fingerprint(now.Recipe) != e.Base {
-			e.Base = fingerprint(now.Recipe)
-			e.Message = notice{Text: "Nothing was saved: this recipe was changed" + s.lastChange(e.ID) + " while you were editing. Save again to replace that version, which stays in the history.", Link: recipePath(e.ID), LinkText: "Open their version"}
-			s.open(w, r, e)
-			return
+	base := e.Base
+	var c *creation
+	if key := r.PostForm.Get("key"); e.ID == "" && key != "" {
+		c, _ = s.created.claim(key, &creation{})
+		c.mu.Lock() // a second tap waits for the first
+		defer c.mu.Unlock()
+		if c.saved.Revision != "" {
+			next.ID, base = c.saved.Recipe.ID, c.saved.Revision
 		}
 	}
-	switch _, err := s.lib.Save(next, owner); {
+	saved, err := s.lib.SaveIf(next, base, owner)
+	conflict := (*library.ConflictError)(nil)
+	switch {
 	case err == nil:
+		if c != nil {
+			c.saved = saved
+		}
 		send(w, r, "/")
-	case errors.Is(err, library.ErrNotFound):
+	case errors.Is(err, library.ErrNotFound), errors.As(err, &conflict) && conflict.Current.Revision == "":
 		s.saveDeleted(w, r, e)
+	case conflict != nil:
+		e.ID, e.Base = conflict.ID, conflict.Current.Revision
+		e.Message = notice{Text: "Nothing was saved: this recipe was changed" + s.changedBy(conflict.Current) + " while you were editing. Save again to replace that version, which stays in the history."}
+		if conflict.Current.ParseError == "" {
+			e.Message.Items = differences(conflict.Current.Recipe, next)
+		}
+		s.open(w, r, e)
 	case errors.Is(err, library.ErrBadID):
 		s.message(w, http.StatusNotFound, notice{Text: noRecipe})
-	default:
+	default: // also if what is there now cannot be read
 		slog.Error("could not save a recipe", "id", e.ID, "error", err)
 		e.Message = notice{Text: cardTrouble}
 		s.open(w, r, e)
 	}
+}
+
+// creation is what became of a new recipe's form. Sent again, by a double tap or
+// after an answer that was lost, it saves to the same recipe and not to another.
+type creation struct {
+	mu    sync.Mutex
+	saved library.Entry
 }
 
 // saveDeleted keeps what was typed for a recipe that is gone as a new one.
@@ -435,20 +477,6 @@ func (s *server) saveDeleted(w http.ResponseWriter, r *http.Request, e *editor) 
 	s.open(w, r, e)
 }
 
-func (s *server) lastChange(id string) string {
-	versions, err := s.lib.History(id)
-	if err != nil || len(versions) == 0 {
-		return ""
-	}
-	by := who(versions[0].Author)
-	if versions[0].Author == owner {
-		by = "on another page"
-	} else {
-		by = "by " + by
-	}
-	return " " + by
-}
-
 func (e *editor) addPour() {
 	if e.pours >= maxPours {
 		return
@@ -456,6 +484,7 @@ func (e *editor) addPour() {
 	for _, f := range pourFields {
 		e.values[pourName(e.pours, f)] = e.values[pourName(e.pours-1, f)]
 	}
+	delete(e.values, pourName(e.pours, "from"))
 	e.pours++
 }
 
@@ -475,14 +504,26 @@ func (e *editor) removePour(at string) {
 // importRecipe opens the editor with a shared recipe. Nothing is saved.
 func (s *server) importRecipe(w http.ResponseWriter, r *http.Request) {
 	text := r.PostForm.Get("link")
-	got, err := share.Fetch(r.Context(), text, s.client)
+	got, notes, err := share.FetchNotes(r.Context(), text, s.client)
 	if err != nil {
 		e := blank()
 		e.Link, e.LinkErr = text, err.Error()
 		s.open(w, r, e)
 		return
 	}
+	// The coffee will differ from xBloom's even when all is corrected, and only
+	// that is worth keeping with the recipe.
+	var keep []string
+	for _, n := range notes {
+		if n.Differs {
+			keep = append(keep, n.Text)
+		}
+	}
+	got.Notes = strings.Join(keep, "\n")
 	e := editorOf(got)
-	e.Imported, e.Problems = true, got.Validate()
+	for i := range got.Pours {
+		e.values[pourName(i, "from")] = strconv.Itoa(i + 1)
+	}
+	e.Imported, e.Problems = s.imports.put(notes), got.Validate()
 	s.open(w, r, e)
 }

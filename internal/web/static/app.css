@@ -16,14 +16,15 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; }
-body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.45 system-ui, sans-serif; overflow-wrap: anywhere; }
+html { scroll-padding-bottom: 20px; }
+body { margin: 0; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; background: var(--page); color: var(--ink); font: 16px/1.45 system-ui, sans-serif; overflow-wrap: break-word; }
 h1, h2, p, ul, dl, dd, fieldset { margin: 0; padding: 0; }
 p { text-wrap: pretty; }
 h1 { font-size: 26px; line-height: 1.2; }
 h2 { font-size: 17px; }
 ul { list-style: none; }
 a { color: inherit; }
-main { padding: 16px max(16px, env(safe-area-inset-right)) max(40px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); display: grid; gap: 28px; }
+main { flex: 1 0 auto; width: 100%; align-content: start; padding: 16px max(16px, env(safe-area-inset-right)) max(40px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); display: grid; gap: 28px; }
 main > *, .side > *, .main > * { min-width: 0; }
 .side, .main { display: grid; gap: 28px; align-content: start; }
 .narrow { max-width: 640px; margin: 0 auto; gap: 20px; }
@@ -43,11 +44,14 @@ button:hover, .button:hover { background: var(--press); }
 .primary:hover { background: var(--go); filter: brightness(1.08); }
 .brew { color: var(--go); }
 .danger, .danger:hover { background: light-dark(#c02b2b, #c53a3a); border-color: transparent; color: #fff; }
+button:disabled { cursor: default; }
+.consent button:disabled:not([aria-busy]) { background: var(--press); border-color: var(--edge); color: var(--quiet); filter: none; }
 .big { width: 100%; min-height: 60px; font-size: 19px; }
 [aria-busy=true] { opacity: .7; cursor: progress; }
 
 .notice { background: var(--warn); border-radius: 10px; padding: 12px 14px; }
 .notice form { margin-top: 10px; }
+.bullets { list-style: disc; padding-left: 20px; margin-top: 6px; display: grid; gap: 4px; }
 .notice a { font-weight: 600; }
 
 .status { background: var(--card); border: 1px solid var(--edge); border-radius: 14px; padding: 16px; display: grid; gap: 14px; }
@@ -59,19 +63,36 @@ button:hover, .button:hover { background: var(--press); }
 .does { display: flex; flex-wrap: wrap; gap: 10px; }
 .does:not(:has(form:not([hidden]))), .confirming .does:not(:has(form:not([hidden], [data-show=release]))) { display: none; }
 .does form:has(.big) { flex: 1 0 100%; }
+.failed { margin-top: 8px; }
+
+/* Cancel, at the bottom of whatever is on the screen. It is the last thing in the
+   page and takes its own room there, so nothing is ever under it. */
+.stop {
+  position: sticky; bottom: 0; z-index: 2; display: grid; gap: 8px; background: var(--card); border-top: 1px solid var(--edge);
+  padding: 10px max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+.stop p { min-width: 0; }
+html:has(.stop:not([hidden])) { scroll-padding-bottom: 140px; }
+[data-unscripted] { visibility: hidden; animation: appear 0s .4s forwards; } /* script would have hidden it by then */
+@keyframes appear { to { visibility: visible; } }
+
 .is-old .says { opacity: .45; }
-.is-lost .says, .is-lost form:not([data-show=cancel]) { display: none; }
+.is-lost .says, .is-lost form:not(.in-card) { display: none; }
 
 section > h2, .heading, #dial > .notice { margin-bottom: 10px; }
 .heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .rows { background: var(--card); border: 1px solid var(--edge); border-radius: 14px; }
 .rows li { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 10px 16px; }
-.rows li + li, .rows details { border-top: 1px solid var(--edge); }
+.rows li + li, .rows ul + details, details > ul { border-top: 1px solid var(--edge); }
 .what { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .what .name { font-weight: 600; text-decoration: none; }
 a.name::after { content: ""; display: block; margin-top: -30px; height: 30px; }
 .letter { flex: none; width: 18px; font-weight: 700; color: var(--quiet); }
+.numbers > span, .whole, .tabular b, .tabular { white-space: nowrap; }
+.what .tabular { white-space: normal; }
 .numbers { display: grid; grid-template-columns: 44px 62px 1fr; color: var(--quiet); font-size: 15px; }
+.unknown { padding: 14px 16px 4px; }
+.deleted { margin-top: 12px; }
 .trouble { color: var(--stop-text); font-size: 15px; }
 
 summary { display: flex; align-items: center; min-height: 44px; font-weight: 600; cursor: pointer; padding-left: 16px; }
@@ -93,9 +114,9 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
 [aria-invalid=true] { border-color: var(--stop) !important; box-shadow: 0 0 0 1px var(--stop); }
 .error { color: var(--stop-text); font-size: 15px; }
 #settings li { flex-wrap: wrap; }
-#settings .what { min-width: 130px; }
+#settings .what { min-width: 120px; }
 #settings li form { flex: none; display: flex; gap: 8px; }
-#settings select { width: auto; max-width: 190px; }
+#settings select { width: auto; }
 .switch, .switch:hover { width: 52px; min-height: 32px; padding: 3px; border-radius: 16px; justify-content: flex-start; background: light-dark(#9aa1a3, #596062); border: 0; position: relative; }
 .switch::before { content: ""; position: absolute; inset: -8px; }
 .switch span { width: 26px; height: 26px; border-radius: 50%; background: #fff; transition: transform .12s; }
@@ -105,7 +126,8 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
 .bar { display: flex; align-items: center; justify-content: space-between; min-height: 44px; }
 .back { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; text-decoration: none; }
 .back::before { content: ""; flex: none; width: 9px; height: 9px; margin: 0 8px 0 2px; border: solid; border-width: 0 0 2px 2px; transform: rotate(45deg); }
-.editor .bar { position: sticky; top: 0; z-index: 1; margin: -16px -16px 0; padding: 8px 16px; background: var(--page); }
+.bar .error { flex: 1 0 100%; padding-bottom: 4px; }
+.editor .bar { flex-wrap: wrap; position: sticky; top: 0; z-index: 1; margin: -16px -16px 0; padding: 8px 16px; background: var(--page); }
 .hidden-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 .confirming [data-show=release] { display: none; }
@@ -121,8 +143,7 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
 #recipe .heading { margin: 14px 0 0; }
 .field { display: grid; gap: 5px; min-width: 0; align-content: start; }
 .field > span { color: var(--quiet); font-size: 14px; }
-.check-notes > span { color: var(--ink); font-size: 16px; font-weight: 600; }
-.check-notes textarea { background: var(--warn); }
+.warning { background: var(--warn); border-radius: 10px; padding: 10px 12px; font-size: 15px; clear: both; }
 .import { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: end; }
 .import .error { grid-column: 1 / -1; }
 .fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
@@ -140,12 +161,30 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
 .letters { display: flex; align-items: center; gap: 8px; flex: 1 0 100%; order: 1; }
 .letters span { flex: 1; }
 .letters button { min-width: 52px; }
+.letters button:disabled:not([aria-busy]) { color: var(--quiet); }
 .brew.primary { color: var(--on-go); }
 .actions .brew { flex: 1 0 100%; min-height: 52px; }
 .actions > :not(.brew, .letters) { order: 2; }
 .delete { color: var(--stop-text); }
 
+@media (max-width: 359px) {
+  .pour .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rows li { padding: 10px 12px; gap: 10px; }
+  .rows li:has(form) { flex-wrap: wrap; }
+  .rows li:has(form) .what { min-width: 152px; }
+  .rows li form { margin-left: auto; }
+  .home .numbers { grid-template-columns: 40px 58px 1fr; }
+  .rows .button, .rows button:not(.switch) { padding: 0 12px; }
+}
+@media (max-width: 899px) {
+  .in-card { display: none; }
+  .does:not(:has(form:not([hidden], .in-card))), .confirming .does:not(:has(form:not([hidden], .in-card, [data-show=release]))) { display: none; }
+}
 @media (min-width: 900px) {
+  .side { align-self: start; position: sticky; top: 0; } /* with the Cancel in it */
+  .stop.has-card { display: none; }
+  .stop { grid-template-columns: minmax(0, 1fr) 280px; align-items: center; padding-inline: max(16px, 50vw - 304px); }
+  .editor + .stop { padding-inline: max(16px, 50vw - 364px); }
   .home { grid-template-columns: 400px minmax(0, 1fr); max-width: 1120px; margin: 0 auto; padding-top: 32px; gap: 40px; }
   .narrow { padding-top: 32px; }
   .editor { max-width: 760px; }

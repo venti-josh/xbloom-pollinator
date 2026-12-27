@@ -1,14 +1,15 @@
 {{define "history"}}{{template "top" .}}{{with .Body}}<main class="narrow">
 <header class="bar">{{if .Deleted}}{{template "back"}}{{else}}<a class="back" href="/recipes/{{.ID}}">{{.Name}}</a>{{end}}</header>
-{{template "notice" $}}<h1>{{if .Deleted}}{{.Name}} was deleted{{else}}History{{end}}</h1>
+{{template "notice" $}}<div class="heading"><h1>{{if .Deleted}}{{.Name}} was deleted{{else}}History{{end}}</h1>{{if .Deleted}}{{template "getback" .ID}}{{end}}</div>
 {{with .Trouble}}<p class="notice" role="alert">{{.}}</p>
 {{else}}{{if not .Versions}}<p class="quiet">No history yet. It begins with the next change.</p>
-{{end}}{{end}}<ul class="rows">
+{{end}}{{end}}{{if .Versions}}<ul class="rows">
 {{range .Versions}}<li><div class="what"><span class="name">{{.When}}</span>
-<span class="quiet">{{.What}}{{with .Who}} by {{.}}{{end}}</span></div>
+{{if .Numbers}}<span class="tabular">{{range $i, $n := .Numbers}}{{if $i}}, {{end}}{{if .Changed}}<b>{{.Text}}</b>{{else}}<span class="whole">{{.Text}}</span>{{end}}{{end}}</span>
+{{end}}<span class="quiet">{{.What}}{{with .Who}} by {{.}}{{end}}{{with .Also}}: {{.}}{{end}}</span></div>
 {{if .Current}}<span class="quiet">Now</span>
-{{else}}<form method="post" action="/recipes/{{$.Body.ID}}/restore"><button name="hash" value="{{.Hash}}">Restore</button></form>
+{{else}}<form method="post" action="/recipes/{{$.Body.ID}}/restore" data-wait="Restoring…"><input type="hidden" name="base" value="{{$.Body.Base}}"><button name="hash" value="{{.Hash}}">Restore</button></form>
 {{end}}</li>
-{{end}}</ul>
+{{end}}</ul>{{end}}
 </main>{{end}}
-{{template "bottom"}}{{end}}
+{{template "bottom" .}}{{end}}

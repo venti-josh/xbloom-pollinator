@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 	"github.com/venti-josh/xbloom-pollinator/internal/core"
 	"github.com/venti-josh/xbloom-pollinator/internal/library"
 	"github.com/venti-josh/xbloom-pollinator/internal/link"
+	"github.com/venti-josh/xbloom-pollinator/internal/share"
 )
 
 // owner is the author of everything done here. There is no way to be another.
@@ -42,7 +44,7 @@ const (
 //go:embed templates static
 var files embed.FS
 
-var pages = template.Must(template.New("").Funcs(template.FuncMap{"asset": asset}).ParseFS(files, "templates/*.html"))
+var pages = template.Must(template.New("").Funcs(template.FuncMap{"asset": asset, "tie": tie}).ParseFS(files, "templates/*.html"))
 
 var assets = sync.OnceValue(func() map[string]string {
 	urls := map[string]string{}
@@ -58,6 +60,11 @@ var assets = sync.OnceValue(func() map[string]string {
 // asset is the address of a static file, which changes with what is in it.
 func asset(name string) string { return assets()[name] }
 
+// tie keeps a number and its unit on one line.
+func tie(s string) string { return units.ReplaceAllString(s, "$1\u00a0$2") }
+
+var units = regexp.MustCompile(`([0-9]) (g|ml|ml/s|°C|s)\b`)
+
 type server struct {
 	svc    *core.Service
 	lib    *library.Library
@@ -68,7 +75,12 @@ type server struct {
 	client *http.Client // for the import; nil is the usual one
 
 	streams chan struct{} // a place for each
-	saving  sync.Mutex    // from looking at what is saved to replacing it
+	setting sync.Mutex    // from reading the settings to changing them
+	water   struct {
+		sync.Mutex
+		brew time.Time // when it was started
+		ml   int
+	}
 
 	// Calls to the core that have not returned.
 	starting, writing, cancelling atomic.Int32
@@ -76,6 +88,10 @@ type server struct {
 	notices shelf[notice]
 	drafts  shelf[*editor]
 	brews   shelf[*attempt]
+	created shelf[*creation]
+	imports shelf[[]share.Note]
+	past    past
+	bin     bin
 }
 
 // Option changes what New returns.
@@ -97,6 +113,7 @@ func New(svc *core.Service, lib *library.Library, owner *link.Owner, options ...
 	for _, o := range options {
 		o(s)
 	}
+	s.bin.warm(lib.Deleted)
 	mux := http.NewServeMux()
 	for pattern, h := range map[string]http.HandlerFunc{
 		"GET /{$}":                   s.home,
@@ -189,20 +206,30 @@ func static(w http.ResponseWriter, r *http.Request) {
 // notice is something said once, on the page the browser is sent to.
 type notice struct {
 	Text           string
+	Items          []string
 	Link, LinkText string
+	GetBack        string // the ID of a deleted recipe
+	machine        bool   // about the state of the machine, which the status tells
 }
 
 // page is what every template gets.
 type page struct {
-	Title  string
-	Notice notice
-	Status *Status // if the page shows it
-	Now    string
-	Body   any
+	Title   string
+	Notice  notice
+	Status  Status
+	Card    bool   // the page shows the status, and not only the bar with Cancel
+	Editing bool   // Cancel takes along what was typed
+	Asking  bool   // a brew can be sent from this page, so it has Cancel from the start
+	Recipe  string // the ID of the one that is about to be brewed
+	Now     string
+	Body    any
 }
 
 // render answers with a page, or with a plain sentence if that cannot be made.
 func (s *server) render(w http.ResponseWriter, status int, name string, p page) {
+	if p.Status.Link == "" {
+		p.Status = s.look().view()
+	}
 	p.Now = clock(s.now(), s.now())
 	var out bytes.Buffer
 	if err := pages.ExecuteTemplate(&out, name, p); err != nil {
@@ -222,9 +249,15 @@ func (s *server) message(w http.ResponseWriter, status int, n notice) {
 
 // send ends a POST by sending the browser on, so that a reload does not repeat
 // it. Script gets the address as JSON, because a redirect is hidden from it.
-func send(w http.ResponseWriter, r *http.Request, to string) {
+func send(w http.ResponseWriter, r *http.Request, to string) { reply(w, r, to, "") }
+
+// reply is send with what there is to say, for script that stays on its page.
+func reply(w http.ResponseWriter, r *http.Request, to, text string) {
 	if r.Header.Get("Accept") == "application/json" {
-		writeJSON(w, http.StatusOK, map[string]string{"location": to})
+		writeJSON(w, http.StatusOK, struct {
+			Location string `json:"location"`
+			Text     string `json:"text,omitempty"`
+		}{to, text})
 		return
 	}
 	w.Header().Set("Location", to)
@@ -233,7 +266,7 @@ func send(w http.ResponseWriter, r *http.Request, to string) {
 
 // tell is send with a notice to show there. to has no query yet.
 func (s *server) tell(w http.ResponseWriter, r *http.Request, to string, n notice) {
-	send(w, r, to+"?n="+s.notices.put(n))
+	reply(w, r, to+"?n="+s.notices.put(n), n.Text)
 }
 
 func (s *server) noticeOf(r *http.Request) notice {

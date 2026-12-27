@@ -6,6 +6,15 @@
 const $ = (selector, from = document) => from.querySelector(selector);
 const all = (selector, from = document) => [...from.querySelectorAll(selector)];
 
+// What is only there for a browser without script. Hiding the Cancel is safe from
+// here on: this script shows it as soon as a brew is sent.
+for (const el of all('[data-unscripted]')) {
+  el.hidden = el.dataset.unscripted !== 'true';
+  delete el.dataset.unscripted;
+}
+// The editor's Cancel sends what was typed along. Script leaves that where it is.
+for (const el of all('.stop button')) for (const a of ['form', 'formaction']) el.removeAttribute(a);
+
 // A notice belongs to the visit it came with: a reload must not repeat it.
 const here = new URL(location);
 if (here.searchParams.has('n')) {
@@ -17,30 +26,67 @@ if (here.searchParams.has('n')) {
 
 const card = $('#status');
 let stream, retry, silence;
+let last = {}; // what the Pi said last
+let sent; // the status of a brew that was sent and is not answered
 
 function show(status) {
+  last = status;
   clearTimeout(silence);
   silence = setTimeout(lost, 25000); // the Pi speaks every 10 s
-  card.classList.remove('is-old', 'is-lost');
-  $('.lost', card).hidden = true;
-  card.dataset.tone = status.tone;
-  for (const el of all('[data-bind]', card)) {
-    const text = status[el.dataset.bind];
-    if (el.getAttribute('aria-busy') === 'true') continue;
-    if (el.textContent !== text) el.textContent = text;
-    if (el.tagName !== 'BUTTON') el.hidden = !text;
+  if (card) {
+    card.classList.remove('is-old', 'is-lost');
+    $('.lost', card).hidden = true;
   }
-  for (const el of all('[data-show]', card)) el.hidden = !status[el.dataset.show];
-  if (card.dataset.dial !== status.dial) {
+  paint();
+  if (card && status.dial !== undefined && card.dataset.dial !== status.dial) {
     card.dataset.dial = status.dial;
     refresh();
   }
 }
 
+// paint puts the status on the page. What was said before the Pi knew of a brew
+// does not take its Cancel away.
+function paint() {
+  const status = sent && !last.cancel ? {...last, ...sent} : last;
+  if (card) card.dataset.tone = status.tone;
+  for (const el of all('[data-bind]')) {
+    const text = status[el.dataset.bind] || '';
+    if (el.getAttribute('aria-busy') === 'true') continue;
+    if (el.textContent !== text) el.textContent = text;
+    if (el.tagName !== 'BUTTON') el.hidden = !text;
+  }
+  for (const el of all('[data-show]')) el.hidden = !status[el.dataset.show];
+  if (!status.cancel) for (const el of all('[action="/cancel"] .failed')) el.remove();
+  pose(status);
+}
+
+// pose has the confirm step ask only while the machine can brew. When it can
+// again, the question comes anew from the Pi, with the recipe as it is then.
+async function pose({ready, free}) {
+  const step = $('#confirm');
+  if (!step || step.dataset.ready === String(ready) && step.dataset.free === String(free)) return;
+  step.dataset.ready = ready;
+  step.dataset.free = free;
+  if (!ready) $('.consent', step)?.remove();
+  if (!free) step.hidden = true;
+  if (!free || sent) return;
+  const next = await part('#confirm');
+  if (!step.isConnected || step.dataset.ready !== String(ready) || step.dataset.free !== String(free)) return;
+  if (next) {
+    step.replaceWith(next);
+    arm();
+  } else {
+    step.dataset.ready = ''; // the next status tries again
+  }
+}
+
 // lost says that the state is not known, in place of one that may be old.
 function lost() {
-  card.classList.add('is-lost');
-  $('.lost', card).hidden = false;
+  if (card) {
+    card.classList.add('is-lost');
+    $('.lost', card).hidden = false;
+  }
+  for (const el of all('.stop [data-bind=headline]')) el.textContent = 'Can’t reach the Pi';
   listen(3000);
 }
 
@@ -73,30 +119,34 @@ async function ask() {
   }
 }
 
-// refresh brings the dial up to date when somebody else has written it.
-async function refresh() {
-  const dial = $('#dial');
-  if (!dial || $('details[open]', dial)) return;
+// part gets one part of this page as it is now.
+async function part(selector) {
   try {
-    const page = new DOMParser().parseFromString(await (await fetch('/')).text(), 'text/html');
-    const next = $('#dial', page);
-    if (next) dial.replaceWith(next);
+    const answer = await fetch(location.pathname, {signal: AbortSignal.timeout(15000)});
+    return $(selector, new DOMParser().parseFromString(await answer.text(), 'text/html'));
   } catch { /* the status says so */ }
 }
 
-if (card) {
-  listen();
-  // A browser opens six connections to one place at most, so a tab nobody looks
-  // at gives its own back.
-  document.addEventListener('visibilitychange', () => {
-    card.classList.add('is-old');
-    if (document.hidden) hush(); else listen();
-  });
+// refresh brings the dials up to date when somebody else has written them.
+async function refresh() {
+  if (!$('#dial') || $('#dial details[open]')) return;
+  const next = await part('#dial');
+  if (!next || !$('#dial') || $('#dial details[open]')) return;
+  $('#dial').replaceWith(next);
+  paint();
 }
+
+listen();
+// A browser opens six connections to one place at most, so a tab nobody looks at
+// gives its own back.
+document.addEventListener('visibilitychange', () => {
+  card?.classList.add('is-old');
+  if (document.hidden) hush(); else listen();
+});
 
 // A page out of the browser's memory shows what was, and its token may be used.
 addEventListener('pageshow', e => {
-  if (e.persisted && $('[data-fresh]')) location.reload();
+  if (e.persisted && $('[data-fresh], [data-sent]')) location.reload();
 });
 
 // Coming back to the list, or changing something in it, keeps the place. News at
@@ -110,55 +160,116 @@ if ($('main.home')) {
 
 let latest; // the one whose answer decides where to go
 
-function say(form, text) {
+// placeFor is where a form's failures are told: in it, or where it says.
+function placeFor(form) {
+  if (form.dataset.say) return document.getElementById(form.dataset.say);
   let el = $('.failed', form);
   if (!el) {
     el = document.createElement('p');
     el.className = 'error failed';
     el.setAttribute('role', 'alert');
+    el.hidden = true;
     form.append(el);
   }
+  return el;
+}
+
+function say(form, text) {
+  const el = placeFor(form);
   el.textContent = text;
+  el.hidden = !text;
+}
+
+async function post(form, body) {
+  const answer = await fetch(form.action, {
+    method: 'POST', body, headers: {Accept: 'application/json'},
+    signal: AbortSignal.timeout((form.dataset.limit || 30) * 1000),
+  });
+  const text = await answer.text();
+  if ((answer.headers.get('Content-Type') || '').startsWith('application/json')) return JSON.parse(text);
+  const notice = $('.notice p', new DOMParser().parseFromString(text, 'text/html'));
+  return {refused: notice ? notice.textContent : 'The Pi refused that.'};
 }
 
 document.addEventListener('submit', async e => {
   const form = e.target;
-  clean = true;
   if (!('wait' in form.dataset)) return;
   e.preventDefault();
   if (form.dataset.sent) return;
+  const stay = 'stay' in form.dataset, brew = form.matches('.consent');
   const button = e.submitter || $('button', form);
   const body = new URLSearchParams(new FormData(form, e.submitter));
-  const text = button.textContent;
-  form.dataset.sent = 'yes';
-  latest = form;
-  button.setAttribute('aria-busy', 'true');
-  button.textContent = form.dataset.wait;
-  if ($('.failed', form)) $('.failed', form).remove();
-  if (form.action.endsWith('/brew')) scrollTo({top: 0});
-  try {
-    const answer = await fetch(form.action, {method: 'POST', body, headers: {Accept: 'application/json'}});
-    const {location: to} = await answer.json();
-    if (latest === form) location.assign(to);
-  } catch {
-    say(form, form.dataset.lost || 'The Pi didn’t answer. Reload the page to see where things stand.');
+  const text = button.textContent, label = $('[data-busy]', form);
+  const before = label?.textContent;
+  const buttons = [...form.elements].filter(el => el.tagName === 'BUTTON');
+
+  const wait = on => {
+    if (on) form.dataset.sent = 'yes'; else delete form.dataset.sent;
+    for (const el of buttons) el.disabled = on;
+    if (on) button.setAttribute('aria-busy', 'true'); else button.removeAttribute('aria-busy');
+    if (label) label.textContent = on ? form.dataset.wait.replace('$', text) : before;
+    else button.textContent = on ? form.dataset.wait : text;
+  };
+  wait(true);
+  say(form, '');
+  if (!stay) latest = form;
+  if (brew) {
+    // Cancel is there now, not when the Pi has said so.
+    const name = $('.big-name')?.textContent || '';
+    sent = {
+      tone: 'busy', headline: 'Starting the brew', detail: 'This can take up to 40 seconds.', brew: name, name,
+      outcome: '', weights: '', note: '', cancel: true, ready: false, free: false, release: false, acquire: '',
+    };
+    paint();
+    scrollTo({top: 0});
   }
-  delete form.dataset.sent;
-  button.removeAttribute('aria-busy');
-  button.textContent = text;
+
+  let failure;
+  try {
+    const {location: to, text: said, refused} = await post(form, body);
+    if (to && !stay) {
+      if (latest !== form) return; // Cancel came after it, and goes where it goes
+      if (form === recipe) clean = true;
+      if (!clean) wait(false); // he may want to stay with what he typed
+      location.assign(to);
+      return;
+    }
+    failure = refused || said || '';
+  } catch {
+    failure = form.dataset.lost || 'The Pi didn’t answer. Reload the page to see where things stand.';
+  }
+  if (latest === form) latest = undefined;
+  if (brew) {
+    // This form is never sent again. The question comes back, as a new one, when
+    // the Pi says that the machine is ready.
+    sent = undefined;
+    say(form, failure);
+    listen(); // for what is the case now
+    return;
+  }
+  wait(false);
+  say(form, failure);
 });
 
 for (const form of all('[data-auto]')) form.addEventListener('change', () => form.requestSubmit());
 
+// Brew stays off until the box is ticked. Without script the browser asks for it.
+function arm() {
+  const box = $('.consent [type=checkbox]');
+  if (box) $('.consent button').disabled = !box.checked;
+}
+arm();
+document.addEventListener('change', e => { if (e.target.closest('.consent')) arm(); });
+
 // Editor
 
 const recipe = $('#recipe');
-let clean = true;
+let clean = !recipe || !('unsaved' in recipe.dataset);
 
 function count() {
   const water = all('[name$=".volume"]', recipe).reduce((sum, el) => sum + (parseInt(el.value, 10) || 0), 0);
   const dose = parseFloat($('[name=dose]', recipe).value.replace(',', '.'));
-  $('#total').textContent = water + ' ml' + (dose > 0 && water > 0 ? ' · 1:' + (water / dose).toFixed(1) : '');
+  $('#total').textContent = water + ' ml' + (dose > 0 && water > 0 ? ' · ratio 1:' + (water / dose).toFixed(1).replace('.0', '') : '');
 }
 
 function number() {
@@ -190,12 +301,12 @@ if (recipe) {
     if (!button) return;
     e.preventDefault();
     if (button.value === 'add') {
-      const last = all('.pour', recipe).at(-1);
-      const pour = last.cloneNode(true);
-      all('select', last).forEach((el, i) => { all('select', pour)[i].value = el.value; });
-      all('.error', pour).forEach(el => el.remove());
+      const pours = all('.pour', recipe), was = pours[pours.length - 1];
+      const pour = was.cloneNode(true);
+      all('select', was).forEach((el, i) => { all('select', pour)[i].value = el.value; });
+      all('.error, .warning, [name$=".from"]', pour).forEach(el => el.remove());
       all('[aria-invalid]', pour).forEach(el => { el.removeAttribute('aria-invalid'); el.removeAttribute('aria-describedby'); });
-      last.after(pour);
+      was.after(pour);
       number();
       $('input', pour).focus();
     } else {

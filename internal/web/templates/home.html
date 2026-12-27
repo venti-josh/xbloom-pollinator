@@ -2,23 +2,24 @@
 <div class="side">
 {{template "notice" .}}{{with .Body.Problem}}<p class="notice" role="alert">{{.}}</p>
 {{end}}{{template "status" .}}
-{{with .Body}}<section id="dial">
-<h2>On the dial</h2>
-{{if .Stale}}<div class="notice"><p>The dial may have changed since the Pi last wrote it.</p>
-{{if .AllKnown}}<form method="post" action="/dial" data-wait="Writing…"><button>Write all three again</button></form>{{end}}</div>
-{{end}}<div class="rows"><ul>
+{{with .Body}}{{if not (and .NoneKnown (not .Recipes))}}<section id="dial">
+<h2>On the dials</h2>
+{{if .Stale}}<div class="notice"><p>The dials may have changed since the Pi last wrote them.</p>
+{{if .AllKnown}}<form method="post" action="/dial" data-wait="Writing…" data-limit="60"><button>Write all three again</button></form>{{end}}</div>
+{{end}}<div class="rows">{{if .NoneKnown}}<p class="unknown">What’s on A, B and C isn’t known</p>
+{{else}}<ul>
 {{range .Slots}}<li>
 <span class="letter">{{.Letter}}</span>
 {{if .Known}}<div class="what">{{if .Deleted}}<span class="name">{{.Row.Name}}</span>{{else}}<a class="name" href="/recipes/{{.Row.ID}}">{{.Row.Name}}</a>{{end}}
 {{template "numbers" .Row}}{{with .Note}}<span class="quiet">{{.}}</span>{{end}}</div>
-{{if .Brew}}<a class="button brew" href="/recipes/{{.Row.ID}}/brew" aria-label="Brew {{.Row.Name}}">Brew</a>
-{{else if .Update}}<form method="post" action="/dial" data-wait="Writing…"><button name="{{.Field}}" value="{{.Row.ID}}">Update</button></form>
-{{else if .Deleted}}<a class="button" href="/recipes/{{.Row.ID}}/history">Get it back</a>
-{{end}}{{else}}<div class="what"><span class="quiet">Unknown</span></div>
+{{if .Brew}}<a class="button brew" href="/recipes/{{.Row.ID}}/brew" aria-label="Brew {{.Row.Name}}" data-show="free"{{if not $.Status.Free}} hidden{{end}}>Brew</a>
+{{else if .Update}}<form method="post" action="/dial" data-wait="Writing…" data-limit="60"><button name="{{.Field}}" value="{{.Row.ID}}">Update</button></form>
+{{else if .Deleted}}{{template "getback" .Row.ID}}
+{{end}}{{else}}<div class="what"><span class="quiet">Not known</span></div>
 {{end}}</li>
 {{end}}</ul>
-{{if .Recipes}}<details{{if .Choosing}} open{{end}}><summary>Change the dial</summary>
-<form method="post" action="/dial" data-wait="Writing the dial…" class="choose">
+{{end}}{{if .Recipes}}<details{{if .Choosing}} open{{end}}><summary>{{if .NoneKnown}}Choose recipes{{else}}Change the dials{{end}}</summary>
+<form method="post" action="/dial" data-wait="Writing the dials…" data-limit="60" class="choose">
 {{range $slot := .Slots}}<label><span class="letter">{{.Letter}}</span>
 <select name="{{.Field}}"{{if not .Known}} required{{end}}>
 <option value="">{{if .Known}}Keep {{.Row.Name}}{{else}}Choose a recipe{{end}}</option>
@@ -28,7 +29,7 @@
 <p class="quiet">The machine takes all three at once. Nothing is brewed.</p>
 </form></details>
 {{end}}</div></section>
-{{end}}</div>
+{{end}}{{end}}</div>
 {{with .Body}}<div class="main">
 <section id="recipes">
 <div class="heading"><h2>Recipes</h2><a class="button" href="/recipes/new">New recipe</a></div>
@@ -37,15 +38,20 @@
 {{else}}<ul class="rows">
 {{range .Recipes}}<li><div class="what"><a class="name" href="/recipes/{{.ID}}">{{.Name}}</a>
 {{if .Dose}}{{template "numbers" .}}{{end}}{{with .Trouble}}<span class="trouble">{{.}}</span>{{end}}</div>
-{{if not .Trouble}}<a class="button brew" href="/recipes/{{.ID}}/brew" aria-label="Brew {{.Name}}">Brew</a>{{end}}</li>
+{{if not .Trouble}}<a class="button brew" href="/recipes/{{.ID}}/brew" aria-label="Brew {{.Name}}" data-show="free"{{if not $.Status.Free}} hidden{{end}}>Brew</a>{{end}}</li>
 {{end}}</ul>
+{{end}}{{with .Deleted}}<details class="rows deleted"><summary>Deleted recipes ({{len .}})</summary>
+<ul>
+{{range .}}<li><div class="what"><span class="name">{{.Name}}</span><span class="quiet">Deleted {{.When}}</span></div>
+{{template "getback" .ID}}</li>
+{{end}}</ul></details>
 {{end}}</section>
 <section id="settings">
 <h2>Settings</h2>
 <ul class="rows">
 <li><span class="what" id="agents">Agents may start a brew</span>
 <form method="post" action="/settings"><button class="switch" role="switch" aria-checked="{{.Agents}}" aria-labelledby="agents" name="agents" value="{{if .Agents}}off{{else}}on{{end}}"><span></span></button></form></li>
-<li><label class="what" for="hours">The app keeps the machine for</label>
+<li><label class="what" for="hours">Give the xBloom app</label>
 <form method="post" action="/settings" data-auto><select id="hours" name="hours">
 {{range .Hours}}<option value="{{.Hours}}"{{if .Selected}} selected{{end}}>{{.Text}}</option>
 {{end}}</select><noscript><button>Save</button></noscript></form></li>
@@ -53,4 +59,4 @@
 </section>
 </div>{{end}}
 </main>
-{{template "bottom"}}{{end}}
+{{template "bottom" .}}{{end}}
