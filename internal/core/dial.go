@@ -140,12 +140,12 @@ func (s *Service) PutOnDial(ctx context.Context, ids [3]string, author string) e
 	return w.run(frames, recipes)
 }
 
-var errDialUntouched = ErrLinkLost.saying("Lost the link to the machine. The recipes on the dial were not changed.")
+var errDialUntouched = ErrLinkLost.saying("Lost the link to the machine. The recipes on the dials were not changed.")
 
 // dialCancelled gives a cancelled preset write its own text.
 func dialCancelled(err error) error {
 	if err == error(ErrCancelled) {
-		return ErrCancelled.saying("Writing to the dial was cancelled. The recipes on it were not changed.")
+		return ErrCancelled.saying("Writing to the dials was cancelled. The recipes on them were not changed.")
 	}
 	return err
 }
@@ -249,9 +249,9 @@ func (w *presetWrite) awaitLoaded() {
 	}
 }
 
-var errStillLoading = ErrNotReady.saying("The machine did not come to rest in time, so the recipes on the dial were not changed. Try again in a moment.")
+var errStillLoading = ErrNotReady.saying("The machine did not come to rest in time, so the recipes on the dials were not changed. Try again in a moment.")
 
-var errByHand = ErrNotReady.saying("Someone used the machine just now, so the recipes on the dial were not changed. Try again when it is at rest.")
+var errByHand = ErrNotReady.saying("Someone used the machine just now, so the recipes on the dials were not changed. Try again when it is at rest.")
 
 // run follows docs/protocol.md, "Dial presets".
 func (w *presetWrite) run(frames [][]byte, recipes [3]recipe.Recipe) error {
@@ -281,7 +281,7 @@ func (w *presetWrite) run(frames [][]byte, recipes [3]recipe.Recipe) error {
 		}
 	})
 	if err != nil {
-		unsaved := ErrNotSaved.saying("The recipes are on the dial, but this could not be saved to the memory card. Write all three again.").because(err)
+		unsaved := ErrNotSaved.saying("The recipes are on the dials, but this could not be saved to the memory card. Write all three again.").because(err)
 		w.s.finish(w.activity, Unknown, unsaved.Message)
 		return unsaved
 	}
@@ -388,13 +388,13 @@ func (w *presetWrite) fail(err error, begun bool) error {
 	var known *Error
 	switch {
 	case linkGone(err) && begun:
-		known, outcome = ErrPresetsNotSaved.saying("Lost the link to the machine while writing the dial. If it shows RETRY, try turning it off and on. Then write all three again."), LinkLost
+		known, outcome = ErrPresetsNotSaved.saying("Lost the link to the machine while writing the dials. If it shows RETRY, try turning it off and on. Then write all three again."), LinkLost
 	case linkGone(err):
 		known, outcome = errDialUntouched, LinkLost
 	case begun:
 		known = ErrPresetsNotSaved
 	case !errors.As(err, &known):
-		known, outcome = ErrNotAcknowledged.saying("The machine did not go to Pro mode. The recipes on the dial were not changed."), Refused
+		known, outcome = ErrNotAcknowledged.saying("The machine did not go to Pro mode. The recipes on the dials were not changed."), Refused
 	case errors.Is(err, ErrCancelled):
 		outcome = Cancelled
 	default:

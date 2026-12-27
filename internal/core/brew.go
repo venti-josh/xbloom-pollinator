@@ -296,7 +296,7 @@ func (s *Service) Cancel(_ context.Context) error {
 		return ErrClosed
 	case s.op != nil && s.op.sending:
 		s.mu.Unlock()
-		return ErrBusy.saying("Recipes are being written to the dial. Try again in a few seconds. If the machine is brewing, stop it at the machine.")
+		return ErrBusy.saying("Recipes are being written to the dials. Try again in a few seconds. If the machine is brewing, stop it at the machine.")
 	case s.op != nil && s.op.kind != kindRelease:
 		s.op.cancel(ErrCancelled)
 	}
@@ -345,7 +345,8 @@ var cancelCode = commandCode(protocol.Cancel())
 // recipe may be loaded (see MayBeLoaded) or a brew was seen running and has not
 // ended: a resting state from before is then no answer. Only the
 // acknowledgement and a state reported after it are, or one that still holds
-// after the wait.
+// after the wait. In the end the machine must still be in such a state: it can
+// arm right after it said that it rests.
 func (s *Service) halt() error {
 	s.mu.Lock()
 	quick := s.loaded == nil && s.unfinished() == nil
@@ -366,22 +367,34 @@ func (s *Service) halt() error {
 	if errors.Is(err, link.ErrTimeout) && (acknowledged || quick && reported) && atRest() {
 		err = nil
 	}
-	if err == nil && s.owner.Status().Machine.State != protocol.Error {
-		s.mu.Lock()
-		s.unload()
-		s.mu.Unlock()
+	if err != nil {
+		return err
 	}
-	return err
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch st := s.owner.Status(); {
+	case st.Link != link.Connected:
+		return link.ErrLinkLost
+	case finished(st.Machine.State):
+		s.unload()
+	case st.Machine.State != protocol.Error:
+		return link.ErrTimeout // not confirmed, and worth another cancel
+	}
+	return nil
 }
 
-// harmless reports whether a state is known to have no brew loaded or running.
-func harmless(s protocol.State) bool {
+// finished reports whether a machine in this state has nothing loaded or running.
+func finished(s protocol.State) bool {
 	switch s {
-	case protocol.Idle, protocol.AutoSelector, protocol.Done, protocol.Error, protocol.SavingPresets, protocol.PresetsSaved:
+	case protocol.Idle, protocol.AutoSelector, protocol.Done:
 		return true
 	}
 	return false
 }
+
+// harmless reports whether halt can stop waiting: the machine is finished, or
+// has a problem, which its caller tells about.
+func harmless(s protocol.State) bool { return finished(s) || s == protocol.Error }
 
 // watch follows a brew that is running, until its outcome is known.
 func (s *Service) watch(a *activity, r recipe.Recipe) {
@@ -391,14 +404,4 @@ func (s *Service) watch(a *activity, r recipe.Recipe) {
 	s.mu.Unlock()
 	s.wg.Add(1) // the operation is still counted, so Close is waiting
 	go s.follow(a)
-}
-
-// dangerous reports whether the machine is brewing or counting down to it, and
-// Cancel must be able to reach it.
-func dangerous(s protocol.State) bool {
-	switch s {
-	case protocol.AwaitingConfirm, protocol.Brewing, protocol.Paused:
-		return true
-	}
-	return false
 }

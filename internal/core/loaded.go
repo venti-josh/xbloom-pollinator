@@ -19,15 +19,26 @@ import (
 //     it reports an error instead, such as no water, it stays set, because the
 //     machine may go on with the recipe.
 //   - The machine reporting that the coffee is ready, or a change to a resting
-//     state, with no Brew or Cancel running. So the report comes after the last
-//     load, commit or cancel. If the machine was seen brewing since, the rest
-//     must hold for 30 seconds, as for an activity.
+//     state, and still being in it. A report during that Brew or during a Cancel
+//     does not count, so it comes after the last load, commit or cancel. If the
+//     machine was seen brewing since, the rest must hold for 30 seconds, as for
+//     an activity. That time may run during a Cancel, but not end there: if the
+//     Cancel fails, it counts just after it.
 //
 // The state from before never clears it, nor does time. A lost link leaves it
 // set until the machine reports one of these states on the new connection. A
 // machine that was switched off and on does so when it is connected again. What
 // is only inferred from the handshake (link.Status.StateInferred) is not a
 // report; if none comes, Cancel is the way out.
+//
+// A caller that shows both reads Activity first and MayBeLoaded second. The
+// other way round, a Brew that ends unconfirmed in between looks as if nothing
+// were loaded. For an activity of KindBrew they mean:
+//   - running and true: loading, starting or being cancelled
+//   - running and false: brewing, in doubt (see Activity.Detail), or the recipe
+//     has not gone out yet
+//   - ended and true: warn, and offer Cancel
+//   - ended and false: nothing is known to be left of it
 //
 // It is kept in memory: after a restart of the service only the machine's state
 // tells.
@@ -63,7 +74,7 @@ func (s *Service) sendsRecipe(o *operation) {
 	}
 	s.loaded = make(chan struct{})
 	s.wg.Add(1) // the operation is still counted, so Close is waiting
-	go s.watchLoaded(s.loaded, updates, unsubscribe)
+	go s.watchLoaded(o, s.loaded, updates, unsubscribe)
 }
 
 // unload needs mu.
@@ -74,9 +85,9 @@ func (s *Service) unload() {
 	}
 }
 
-// watchLoaded waits for the machine to say what became of a recipe, until loaded
-// is closed.
-func (s *Service) watchLoaded(loaded chan struct{}, updates <-chan link.Status, unsubscribe func()) {
+// watchLoaded waits for the machine to say what became of the recipe that o
+// sent, until loaded is closed.
+func (s *Service) watchLoaded(o *operation, loaded chan struct{}, updates <-chan link.Status, unsubscribe func()) {
 	defer s.wg.Done()
 	defer func() { unsubscribe() }()
 
@@ -93,14 +104,19 @@ func (s *Service) watchLoaded(loaded chan struct{}, updates <-chan link.Status, 
 	}
 	defer func() { release() }()
 
-	clear := func() {
+	// clear returns false if it is too early to tell. While o or a Cancel runs
+	// more frames can follow, and those judge for themselves. No other operation
+	// sends anything while the recipe may be loaded.
+	clear := func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		// During a Brew or a Cancel more frames can follow, and those judge for
-		// themselves.
-		if s.loaded == loaded && s.op == nil && s.cancelling == 0 {
+		if s.op == o || s.cancelling > 0 {
+			return false
+		}
+		if s.loaded == loaded && finished(s.owner.Status().Machine.State) {
 			s.unload()
 		}
+		return true
 	}
 	due := false
 	for {
@@ -147,7 +163,10 @@ func (s *Service) watchLoaded(loaded chan struct{}, updates <-chan link.Status, 
 		}
 		if due && len(updates) == 0 { // what has arrived is looked at first
 			due = false
-			clear()
+			if !clear() {
+				hold = s.clock.NewTimer(time.Second)
+				held = hold.C()
+			}
 		}
 	}
 }

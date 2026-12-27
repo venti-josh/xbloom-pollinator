@@ -13,6 +13,12 @@ import (
 
 func (r *rig) mute(on bool) { r.set(func(b *fakemachine.Behavior) { b.Mute = on }) }
 
+// sent counts the commits, starts and cancels the machine received.
+func (r *rig) sent() (commits, starts, cancels int) {
+	all := r.codes(0)
+	return count(all, cmdCommit), count(all, cmdStart), count(all, cmdCancel)
+}
+
 func (r *rig) wantLoaded(want bool) {
 	r.Helper()
 	r.clock.Advance(0)
@@ -232,4 +238,156 @@ func TestCancelNeedsTheAcknowledgement(t *testing.T) {
 		r.cancel().want(ErrCancelUnconfirmed)
 		r.refusesAll()
 	})
+}
+
+// A call that waits for the machine's state sends nothing, so what the machine
+// reports meanwhile counts.
+func TestAReportWhileAnotherCallWaits(t *testing.T) {
+	silenced(t, func(r *rig) {
+		r.mute(false)
+		o, err := r.s.begin(KindDial)
+		must(t, err)
+		r.setState(0x1F)
+		r.setState(0x41)
+		r.s.end(o)
+		r.wantLoaded(false)
+	})
+	for name, call := range map[string]func(r *rig) *call{
+		"brew": func(r *rig) *call { return r.brew("two") },
+		"dial": func(r *rig) *call { return r.put("one", "two", "three") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			for range 10 {
+				connected(t, func(r *rig) {
+					r.mute(true)
+					r.brew("one").want(ErrNotAcknowledged)
+					r.mute(false)
+					r.silentAboutItsState()
+					c := call(r)
+					if !c.running() {
+						t.Fatalf("refused at once: %v", c.err)
+					}
+					r.wantLoaded(true)
+					r.setState(0x41)
+					if err := c.wait(); err != nil {
+						wantErr(t, err, ErrNotReady)
+					}
+					r.wantLoaded(false)
+				})
+			}
+		})
+	}
+}
+
+func TestAHoldThatEndsDuringACancel(t *testing.T) {
+	silenced(t, func(r *rig) {
+		r.mute(false)
+		r.setState(0x22)
+		r.setState(0x41)
+		r.clock.Advance(28 * time.Second)
+		r.mute(true)
+		c := r.cancel()
+		r.clock.Advance(4 * time.Second)
+		r.wantLoaded(true)
+		c.want(ErrCancelUnconfirmed)
+		r.clock.Advance(2 * time.Second)
+		r.wantLoaded(false)
+	})
+}
+
+// The acknowledgement, a rest and Armed can come in one burst.
+func TestArmedRightAfterTheCancel(t *testing.T) {
+	for _, always := range []bool{false, true} {
+		silenced(t, func(r *rig) {
+			r.mute(false)
+			_, _, before := r.sent()
+			burst := true
+			r.filter(func(b []byte) [][]byte {
+				if f, err := protocol.Decode(b); err == nil && f.Cmd == cmdCancel && burst {
+					burst = always
+					return [][]byte{b, stateReport(0x41), stateReport(0x1F)}
+				}
+				if always && stateOf(b) == 0x41 {
+					return nil
+				}
+				return [][]byte{b}
+			})
+			// The rest that the fake itself reports follows on the first burst.
+			r.m.SetState(0x1F)
+			c := r.cancel()
+			if always {
+				c.want(ErrCancelUnconfirmed)
+				r.wantState(protocol.Armed)
+				r.wantLoaded(true)
+			} else {
+				c.want(nil)
+				r.wantState(protocol.AutoSelector)
+				r.wantLoaded(false)
+			}
+			if _, _, now := r.sent(); now-before > 2 {
+				t.Fatalf("%d cancels", now-before)
+			}
+		})
+	}
+	// The same without a Cancel.
+	silenced(t, func(r *rig) {
+		r.mute(false)
+		r.filter(func(b []byte) [][]byte {
+			if stateOf(b) == 0x41 {
+				return [][]byte{b, stateReport(0x1F)}
+			}
+			return [][]byte{b}
+		})
+		r.m.SetState(0x01)
+		r.setState(0x41)
+		r.wantState(protocol.Armed)
+		wantErr(t, r.s.Release(), ErrNotReady)
+	})
+}
+
+func TestReleaseWithARecipeOnTheMachine(t *testing.T) {
+	refused := func(r *rig) {
+		r.Helper()
+		err := r.s.Release()
+		wantErr(r.T, err, ErrNotReady)
+		if !strings.Contains(err.Error(), "ancel") {
+			r.Fatalf("message = %q", err)
+		}
+		r.wantReleased(false)
+	}
+	connected(t, func(r *rig) {
+		r.setState(0x1F)
+		refused(r)
+		r.boot() // the flag is forgotten, the state is not
+		r.connect()
+		r.wantState(protocol.Armed)
+		r.wantLoaded(false)
+		refused(r)
+		r.cancel().want(nil)
+		must(t, r.s.Release())
+	})
+	// Loading shows only once a recipe was sent on the connection.
+	connected(t, func(r *rig) {
+		r.setState(0x1D)
+		must(t, r.s.Release())
+	})
+	connected(t, func(r *rig) {
+		r.brew("one").want(nil)
+		r.setState(0x24)
+		r.setState(0x1D)
+		r.wantState(protocol.Loading)
+		refused(r)
+		r.setState(0x41)
+		must(t, r.s.Release())
+	})
+}
+
+// No sentence speaks of one dial where all three are meant.
+func TestTheMachineHasThreeDials(t *testing.T) {
+	for _, err := range []error{ErrPresetsNotSaved, ErrModeNotRestored, ErrStateLost, errDialUntouched, errStillLoading, errByHand,
+		dialCancelled(ErrCancelled), atRest(link.Status{Link: link.Connected, Machine: protocol.Event{State: protocol.SavingPresets}})} {
+		if s := err.Error(); strings.Contains(s, "the dial ") || strings.Contains(s, "the dial.") || !strings.Contains(s, "dials") {
+			t.Errorf("%q", s)
+		}
+	}
 }

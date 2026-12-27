@@ -55,16 +55,16 @@ var (
 	ErrCancelUnconfirmed = &Error{Code: "cancel_unconfirmed", Message: "The machine did not confirm the cancel. Check it, and stop it there if it is still going."}
 	// ErrPresetsNotSaved is a preset write that began and was not confirmed.
 	// The dial is stale.
-	ErrPresetsNotSaved = &Error{Code: "presets_not_saved", Message: "The machine did not confirm the recipes on the dial. If it shows RETRY, try turning it off and on. Then write all three again."}
+	ErrPresetsNotSaved = &Error{Code: "presets_not_saved", Message: "The machine did not confirm the recipes on the dials. If it shows RETRY, try turning it off and on. Then write all three again."}
 	// ErrModeNotRestored comes after presets that were saved.
-	ErrModeNotRestored = &Error{Code: "mode_not_restored", Message: "The recipes are on the dial, but the machine did not go back to Auto mode. Press its middle dial three times."}
+	ErrModeNotRestored = &Error{Code: "mode_not_restored", Message: "The recipes are on the dials, but the machine did not go back to Auto mode. Press its middle dial three times."}
 	ErrBadSettings     = &Error{Code: "bad_settings", Message: "The release time must be from 0 to 168 hours."}
 	// ErrNotSaved is a state file that could not be written. What was asked for
 	// was not done, unless the text says so, but a restart may find it in the
 	// file.
 	ErrNotSaved = &Error{Code: "not_saved", Message: "Could not save this to the memory card. Try again."}
 	// ErrStateLost is what Problem gives after an unreadable state file.
-	ErrStateLost = &Error{Code: "state_lost", Message: "The saved settings could not be read. What is on the dial is unknown, and brewing from agents is switched off."}
+	ErrStateLost = &Error{Code: "state_lost", Message: "The saved settings could not be read. What is on the dials is unknown, and brewing from agents is switched off."}
 	ErrClosed    = &Error{Code: "closed", Message: "The service is shutting down."}
 )
 

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
 	"github.com/venti-josh/xbloom-pollinator/internal/recipe"
 )
 
@@ -302,11 +303,13 @@ func (s *Service) Release() error {
 	loaded := s.loaded != nil
 	running := s.unfinished() != nil || s.activity != nil && s.activity.Outcome == Running
 	s.mu.Unlock()
-	brewing := ErrBusy.saying("The machine is brewing. Let go of it when it is done, or cancel first.")
-	if running || dangerous(s.owner.Status().Machine.State) {
-		return brewing
+	if running {
+		return errReleaseBrewing
 	}
-	if loaded { // a Cancel could not reach it afterwards
+	if err := mayLetGo(s.owner.Status().Machine.State); err != nil {
+		return err
+	}
+	if loaded {
 		return errMayBeLoaded
 	}
 
@@ -322,11 +325,31 @@ func (s *Service) Release() error {
 	if err := s.changeOnDisk(func(st *state) { st.Release = r }); err != nil {
 		return err
 	}
-	if dangerous(s.owner.Status().Machine.State) { // begun by hand while the card was written
+	if err := mayLetGo(s.owner.Status().Machine.State); err != nil { // begun by hand while the card was written
 		s.insist(func(st *state) { st.Release = nil }) // Problem and the log tell about an error
-		return brewing
+		return err
 	}
 	s.release(r, true)
+	return nil
+}
+
+var errReleaseBrewing = ErrBusy.saying("The machine is brewing. Let go of it when it is done, or cancel first.")
+
+// mayLetGo says why a machine in this state must not be released: a Cancel could
+// not reach it afterwards.
+//
+// Loading counts too. The harmless one after connecting is no obstacle, because
+// the owner hides it until a recipe has been sent on the connection. After that
+// it is a real load, or the echo of a session start, which is over in a second.
+func mayLetGo(st protocol.State) error {
+	switch st {
+	case protocol.AwaitingConfirm, protocol.Brewing, protocol.Paused:
+		return errReleaseBrewing
+	case protocol.Armed:
+		return ErrNotReady.saying("A recipe is loaded on the machine. Cancel it first, then let go of the machine.")
+	case protocol.Loading:
+		return ErrNotReady.saying("The machine is loading a recipe. Try again in a few seconds, or cancel it first.")
+	}
 	return nil
 }
 

@@ -125,7 +125,7 @@ func (s *Service) begin(kind Kind) (*operation, error) {
 	case s.op != nil && s.op.kind == KindBrew:
 		return nil, ErrBusy.saying("A brew is being started. Wait for it, or cancel it.")
 	case s.op != nil && s.op.kind == KindDial:
-		return nil, ErrBusy.saying("Recipes are being written to the dial. Try again in a few seconds.")
+		return nil, ErrBusy.saying("Recipes are being written to the dials. Try again in a few seconds.")
 	case s.op != nil:
 		return nil, ErrBusy
 	case s.cancelling > 0:
@@ -288,9 +288,9 @@ func atRest(st link.Status) error {
 	case protocol.Done:
 		return ErrNotReady.saying("The coffee is ready. Lift the cup first.")
 	case protocol.SavingPresets:
-		return ErrNotReady.saying("The machine is saving the dial. If it shows RETRY, try turning it off and on.")
+		return ErrNotReady.saying("The machine is saving the dials. If it shows RETRY, try turning it off and on.")
 	case protocol.PresetsSaved:
-		return ErrNotReady.saying("The machine has just saved the dial. Try again in a few seconds.")
+		return ErrNotReady.saying("The machine has just saved the dials. Try again in a few seconds.")
 	case protocol.Error:
 		return ErrNotReady.saying(complaint(st.Machine.ErrorCode) + " Clear the message there first.")
 	}
