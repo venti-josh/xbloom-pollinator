@@ -42,6 +42,8 @@ judge() {
 # stage copies a file to where it will be needed, under the name TO.new, and has
 # it on the card before anything points to it: stage FROM TO MODE.
 stage() {
+	# One left by a power cut can be the same file as .previous: see back.
+	rm -f "$2.new"
 	cp "$1" "$2.new" && chmod "$3" "$2.new" && sync "$2.new" && return
 	rm -f "$2.new"
 	return 1
@@ -118,7 +120,8 @@ install_new() {
 		useradd --system --user-group --home-dir /var/lib/pollinator --no-create-home --shell /usr/sbin/nologin pollinator || die "Could not create the user."
 	fi
 
-	# From here to the end a closed laptop must not leave this half done.
+	# systemd runs this, so a lost connection does not end it. But its terminal is
+	# gone then, and writing there must not end it either.
 	trap '' HUP INT TERM PIPE
 	# All that takes room comes first, so that a full card changes nothing.
 	if ! stage "$folder/pollinator" "$program" 755 || ! stage "$folder/pollinator.service" "$unit" 644 || ! keep; then

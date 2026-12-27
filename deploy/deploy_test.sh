@@ -18,18 +18,36 @@ case $1 in -G) echo "user someone"; echo "hostname pi.example"; exit ;; esac
 while [ "$1" != -- ]; do shift; done
 [ "$2" = "the pi" ] || { echo "wrong host: $2" >&2; exit 255; }
 shift 2
-# The connection drops, and what was begun on the other side goes on.
+# When the connection drops, the shell on the other side ends with all it runs.
+# Only what systemd owns goes on.
 case $* in
 *"on-pi.sh' install"*)
 	if [ -e "$T/drop" ]; then
-		rm "$T/drop"
-		bash -c "$*" >"$T/left-alone" 2>&1 </dev/null &
+		case $* in *systemd-run*) bash -c "$*" ;; esac
 		exit 255
 	fi
 	;;
 esac
 # Like the real one, it hands one line to a shell on the other side.
 exec bash -c "$*"
+END
+# Runs a command as a service gets it: nothing of the caller's environment, the
+# root folder, the usual umask. T and the test's folder are for the stubs.
+stub systemd-run <<'END'
+echo "systemd-run $*" >>"$T/calls"
+options=
+while case $1 in --*) true ;; *) false ;; esac; do options="$options $1"; shift; done
+[ "$options" = " --quiet --collect --wait --pipe" ] || { echo "options:$options" >&2; exit 64; }
+cd / && umask 022
+service() { env -i PATH="$PATH" T="$T" POLLINATOR_TEST_ROOT="$POLLINATOR_TEST_ROOT" "$@"; }
+if [ -e "$T/drop" ]; then
+	rm "$T/drop"
+	service "$@" >"$T/left-alone" 2>&1 </dev/null &
+	exit 1
+fi
+# The real one gives 255 for a service that a signal ended.
+[ ! -e "$T/killed" ] || exit 255
+service "$@"
 END
 stub scp <<'END'
 echo "scp $*" >>"$T/calls"
@@ -162,7 +180,7 @@ run() { # run CODE [ARGUMENT...]
 folder_gone() {
 	[ ! -e "$T/hold" ] || return 0 # an install is still using it
 	local left
-	left=$(sed -n "s|.*sudo bash '\(/tmp/pollinator\.[A-Za-z0-9]*\)/.*|\1|p" "$T/calls" | tail -1)
+	left=$(sed -n "s|.* bash '\(/tmp/pollinator\.[A-Za-z0-9]*\)/.*|\1|p" "$T/calls" | tail -1)
 	[ -z "$left" ] || [ ! -e "$left" ] || bad "$left was left on the Pi"
 }
 now() { "$T/usr/local/bin/pollinator" --version; }
@@ -306,7 +324,7 @@ says "http://pi.example/api/version"
 for _ in $(seq 100); do [ -e "$T/holding" ] && break; command sleep 0.05; done
 [ -e "$T/holding" ] || bad "the first install did not go on"
 first=$(now)
-one=$(sed -n "s|.*sudo bash '\(/tmp/pollinator\.[A-Za-z0-9]*\)/.*|\1|p" "$T/calls")
+one=$(sed -n "s|.* bash '\(/tmp/pollinator\.[A-Za-z0-9]*\)/.*|\1|p" "$T/calls")
 [ -e "$one/on-pi.sh" ] || bad "the files were taken from under the first install"
 : >"$T/calls"
 run 1 --unclear-ok
@@ -321,6 +339,30 @@ command sleep 1
 [ ! -e "$one" ] || bad "$one was left on the Pi"
 run 0
 [ "$(now)" != "$first" ] || bad "a later install did nothing"
+
+begin killed-on-the-pi
+installed
+touch "$T/killed"
+run 1
+says "was not installed"
+! grep -q "Lost the connection" "$T/out" || bad "takes it for a lost connection"
+
+# As after a power cut in the middle of going back: the new name and the good copy
+# are one file.
+begin cut-off-while-going-back
+installed
+cp "$T/usr/local/bin/pollinator" "$T/usr/local/bin/pollinator.previous"
+ln "$T/usr/local/bin/pollinator.previous" "$T/usr/local/bin/pollinator.new"
+cp "$T/etc/systemd/system/pollinator.service" "$T/etc/systemd/system/pollinator.service.previous"
+ln "$T/etc/systemd/system/pollinator.service.previous" "$T/etc/systemd/system/pollinator.service.new"
+printf '#!/bin/bash\necho unchecked\n' >"$T/usr/local/bin/unchecked"
+chmod +x "$T/usr/local/bin/unchecked"
+mv "$T/usr/local/bin/unchecked" "$T/usr/local/bin/pollinator"
+touch "$T/usr/local/bin/pollinator.unproven" "$T/broken"
+run 1
+says "The previous version is back"
+[ "$(now)" = old ] && [ "$(cat "$T/running")" = old ] || bad "the good version was overwritten"
+[ "$(cat "$T/etc/systemd/system/pollinator.service")" = "old unit" ] || bad "the good unit was overwritten"
 
 begin first-run-broken
 touch "$T/broken"

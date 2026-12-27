@@ -103,11 +103,13 @@ esac
 echo "Copying."
 scp -q -- "$build/pollinator" "$deploy/pollinator.service" "$deploy/on-pi.sh" "$host:$remote/"
 
-# 4. Install and restart. With -t, sudo can ask for a password.
+# 4. Install and restart. With -t, sudo can ask for a password. systemd owns the
+# install, so it goes on if the connection is lost. systemd-run says 255 if a
+# signal ended the install, which is what ssh says for a lost connection.
 echo "Installing. This takes a minute or two."
 code=0
 # shellcheck disable=SC2029 # all three are checked above
-ssh -t -- "$host" "sudo bash '$remote/on-pi.sh' install '$remote' '$version' '$go_on'" || code=$?
+ssh -t -- "$host" "sudo systemd-run --quiet --collect --wait --pipe bash '$remote/on-pi.sh' install '$remote' '$version' '$go_on'; code=\$?; [ \$code -ne 255 ] || code=1; exit \$code" || code=$?
 if [ "$code" -eq 255 ]; then
 	remote='' # the Pi may still need the files, and removes them itself
 	fail "Lost the connection. The Pi may still be finishing, or putting the previous version back. In a few minutes, check $url/api/version. The new version is $version."
