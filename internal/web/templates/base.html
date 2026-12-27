@@ -59,7 +59,7 @@ of its own instead. Script fills in what a screen reader is to say. */}}
 <div class="lost" role="alert" hidden><h1>Can’t reach the Pi</h1><p>What the machine is doing isn’t known here. Trying again…</p></div>
 <div class="does">
 <form class="in-card"{{template "cancel"}} data-show="cancel"{{template "cancelable" $}}><button class="danger big">Cancel</button></form>
-<p class="in-card cancelled" data-bind="cancelled"{{if not .Cancelled}} hidden{{end}}>{{.Cancelled}}</p>
+<p class="in-card cancelled" data-show="cancelled"{{if not .Cancelled}} hidden{{end}}>Cancelled</p>
 <form method="post" action="/acquire" data-wait="Trying…" data-show="acquire"{{if not .Acquire}} hidden{{end}}>{{with $.Recipe}}<input type="hidden" name="id" value="{{.}}">{{end}}<button data-bind="acquire">{{.Acquire}}</button></form>
 <form method="post" action="/release" data-wait="Letting go…" data-show="release"{{if not .Release}} hidden{{end}}><button>Let the xBloom app connect</button></form>
 </div>{{end}}
