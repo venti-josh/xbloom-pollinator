@@ -18,9 +18,11 @@ import (
 func TestConfirmShowsWhatIsBrewed(t *testing.T) {
 	site(t, func(r *rig) {
 		page := r.get("/recipes/one/brew")
-		r.wantWords(page, "one", "15 g", "240 ml", "60", "Cup and water in place")
-		if !strings.Contains(page, " required") {
-			r.Error("the checkbox is not required")
+		r.wantWords(page, "one", "15 g", "240 ml", "60", "Cup and water in place?")
+		// The tap on Brew is the confirmation: nothing to tick, nothing sent without it.
+		if strings.Contains(page, `type="checkbox"`) || strings.Count(page, `name="confirmed"`) != 1 ||
+			!strings.Contains(page, `<button class="primary big" name="confirmed" value="yes" aria-describedby="ask">Brew</button>`) {
+			r.Error("the Brew button alone does not confirm")
 		}
 		if tokenField.MatchString(r.get("/")) || tokenField.MatchString(r.get("/recipes/one")) {
 			r.Error("a token was issued outside the confirm step")
@@ -29,7 +31,7 @@ func TestConfirmShowsWhatIsBrewed(t *testing.T) {
 	})
 }
 
-func TestBrewNeedsCheckboxAndToken(t *testing.T) {
+func TestBrewNeedsConfirmationAndToken(t *testing.T) {
 	site(t, func(r *rig) {
 		form := r.consent("one")
 		form.Del("confirmed")
@@ -178,10 +180,7 @@ func TestRecipeEditedBetweenConfirmAndBrew(t *testing.T) {
 		form.Set("dose", "16")
 		r.post("/recipes/one", form)
 		page := r.follow("/brew", brew)
-		r.wantWords(page, core.ErrRecipeChanged.Message, "16 g", "Cup and water in place")
-		if strings.Contains(page, "checked") {
-			r.Error("the box is already ticked")
-		}
+		r.wantWords(page, core.ErrRecipeChanged.Message, "16 g", "Cup and water in place?")
 		r.wantBrews(0)
 	})
 }

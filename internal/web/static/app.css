@@ -142,7 +142,7 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
 .facts { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--card); border: 1px solid var(--edge); border-radius: 14px; padding: 14px 16px; gap: 12px; }
 .facts dt { color: var(--quiet); }
 .facts dd { font-size: 22px; font-weight: 600; }
-.check { display: flex; align-items: center; gap: 14px; min-height: 60px; padding: 0 16px; background: var(--card); border: 1px solid var(--edge); border-radius: 14px; font-size: 18px; font-weight: 600; cursor: pointer; }
+.ask { margin: 0; font-size: 18px; font-weight: 600; }
 [type=checkbox] { flex: none; width: 26px; height: 26px; margin: 0; accent-color: var(--go); }
 
 #recipe { display: grid; gap: 14px; }

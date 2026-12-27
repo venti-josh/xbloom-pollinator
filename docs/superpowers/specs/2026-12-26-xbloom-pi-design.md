@@ -150,10 +150,11 @@ start or cancel a brew (subject to the agent brew rule below).
   pattern, pause), in a directory
   that is a git repository; each save or delete is a commit. History and
   undo come from git; backup is copying a folder.
-- **Brew start guard.** The page asks "Cup and water in place?" before
-  sending; the request carries a one-time token so a repeat or reload
-  can't start a second brew; Brew is refused while the machine is
-  brewing, off or in an error state. Cancel is always one tap.
+- **Brew start guard.** The page asks "Cup and water in place?" above the
+  Brew button, and the tap on Brew is the answer: there is no box to tick
+  (decided by the owner on 2026-12-27). The request carries a one-time
+  token so a repeat or reload can't start a second brew; Brew is refused
+  while the machine is brewing, off or in an error state. Cancel is always one tap.
 - **One core, two front ends.** The page and the MCP server are thin
   layers over the same internal functions (library, link owner, brew
   guard), so a rule enforced for one holds for the other.

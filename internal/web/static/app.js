@@ -86,7 +86,7 @@ async function pose({ready, free}) {
   if (!step.isConnected || step.dataset.ready !== String(ready) || step.dataset.free !== String(free)) return;
   if (next) {
     step.replaceWith(next);
-    arm();
+    asked = performance.now();
   } else {
     step.dataset.ready = ''; // the next status tries again
   }
@@ -179,6 +179,7 @@ if ($('main.home')) {
 // Forms
 
 let latest; // the one whose answer decides where to go
+let asked = performance.now(); // when the question before a brew came on the page
 
 // placeFor is where a form's failures are told: in it, or where it says.
 function placeFor(form) {
@@ -217,6 +218,9 @@ document.addEventListener('submit', async e => {
   e.preventDefault();
   if (form.dataset.sent) return;
   const stay = 'stay' in form.dataset, brew = form.matches('.consent');
+  // The second half of a double tap, or a tap meant for what was there before,
+  // is not an answer to a question nobody can have read yet.
+  if (brew && performance.now() - asked < 600) return;
   const button = e.submitter || $('button', form);
   const body = new URLSearchParams(new FormData(form, e.submitter));
   const text = button.textContent, label = $('[data-busy]', form);
@@ -287,14 +291,6 @@ document.addEventListener('submit', async e => {
 });
 
 for (const form of all('[data-auto]')) form.addEventListener('change', () => form.requestSubmit());
-
-// Brew stays off until the box is ticked. Without script the browser asks for it.
-function arm() {
-  const box = $('.consent [type=checkbox]');
-  if (box) $('.consent button').disabled = !box.checked;
-}
-arm();
-document.addEventListener('change', e => { if (e.target.closest('.consent')) arm(); });
 
 // Editor
 
