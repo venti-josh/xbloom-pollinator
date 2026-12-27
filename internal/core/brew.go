@@ -13,8 +13,8 @@ import (
 // Brew loads a recipe and starts it. It returns nil once the machine has said
 // that it is brewing, and only then. confirmed is a person's word that the cup
 // and the water are in place, and token comes from BrewToken. A refusal uses the
-// token up, except ErrNotConfirmed and, as a rule, the one that says that the
-// machine may still be brewing.
+// token up, except ErrNotConfirmed and, as a rule, those that say that the
+// machine may still be brewing or have a recipe loaded.
 //
 // Until the first frame is sent, the end of ctx ends the call. After that the
 // brew no longer depends on the caller: a closed browser tab must not leave the
@@ -86,7 +86,7 @@ func (b *brew) run(steps []protocol.Step) error {
 	if err := b.send(b.o.ctx, steps[:last], nil, 0); err != nil {
 		return err
 	}
-	b.arming(true)
+	b.s.sendsRecipe(b.o)
 	var load sighting
 	err := b.send(b.o.ctx, steps[last:], func(e protocol.Event) bool {
 		load.see(e)
@@ -95,7 +95,6 @@ func (b *brew) run(steps []protocol.Step) error {
 	if err != nil || load.last != protocol.Armed {
 		return b.refusal(load, err)
 	}
-	b.arming(false)
 
 	// What was seen by this brew's own Sends is what allows commit and start.
 	// The status can only forbid them, for something that came in between.
@@ -213,12 +212,6 @@ func (b *brew) send(ctx context.Context, steps []protocol.Step, wait func(protoc
 	}
 	_, err := b.s.owner.Send(ctx, steps, wait, timeout)
 	return err
-}
-
-func (b *brew) arming(on bool) {
-	b.s.mu.Lock()
-	defer b.s.mu.Unlock()
-	b.s.arming = on
 }
 
 // refusal says why there is no brew after a Send, and is never nil.
@@ -348,13 +341,14 @@ var cancelCode = commandCode(protocol.Cancel())
 
 // halt sends cancel once and returns nil if the machine is then known to be
 // neither loaded, nor counting down, nor brewing. A machine with nothing to
-// cancel acknowledges and reports no state. That is believed at once, unless the
-// machine may still be about to arm, or a brew was seen running and has not
-// ended: a resting state from before is then no answer. Only a state it reports
-// after the acknowledgement is, or one that still holds after the wait.
+// cancel acknowledges and reports no state. That is believed at once, unless a
+// recipe may be loaded (see MayBeLoaded) or a brew was seen running and has not
+// ended: a resting state from before is then no answer. Only the
+// acknowledgement and a state reported after it are, or one that still holds
+// after the wait.
 func (s *Service) halt() error {
 	s.mu.Lock()
-	quick := !s.arming && s.unfinished() == nil
+	quick := s.loaded == nil && s.unfinished() == nil
 	s.mu.Unlock()
 	var acknowledged, reported bool
 	atRest := func() bool { return harmless(s.owner.Status().Machine.State) }
@@ -369,12 +363,12 @@ func (s *Service) halt() error {
 		}
 		return false
 	}, cancelWait)
-	if errors.Is(err, link.ErrTimeout) && (acknowledged || reported) && atRest() {
+	if errors.Is(err, link.ErrTimeout) && (acknowledged || quick && reported) && atRest() {
 		err = nil
 	}
-	if err == nil && !quick {
+	if err == nil && s.owner.Status().Machine.State != protocol.Error {
 		s.mu.Lock()
-		s.arming = false
+		s.unload()
 		s.mu.Unlock()
 	}
 	return err
@@ -393,6 +387,7 @@ func harmless(s protocol.State) bool {
 func (s *Service) watch(a *activity, r recipe.Recipe) {
 	s.mu.Lock()
 	a.brewing, a.since, a.shortest = true, s.clock.Now(), shortest(r)
+	s.unload() // the activity tells from here on
 	s.mu.Unlock()
 	s.wg.Add(1) // the operation is still counted, so Close is waiting
 	go s.follow(a)

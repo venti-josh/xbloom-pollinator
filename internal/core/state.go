@@ -299,11 +299,15 @@ func (s *Service) Release() error {
 	}
 	defer s.end(o)
 	s.mu.Lock()
+	loaded := s.loaded != nil
 	running := s.unfinished() != nil || s.activity != nil && s.activity.Outcome == Running
 	s.mu.Unlock()
 	brewing := ErrBusy.saying("The machine is brewing. Let go of it when it is done, or cancel first.")
 	if running || dangerous(s.owner.Status().Machine.State) {
 		return brewing
+	}
+	if loaded { // a Cancel could not reach it afterwards
+		return errMayBeLoaded
 	}
 
 	s.disk.Lock()

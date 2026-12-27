@@ -69,9 +69,9 @@ type Service struct {
 	unsaved    bool     // the file may differ from state
 	turningOff int      // calls that are switching agents off
 	problem    error
-	// arming is true from when a recipe goes out until the machine says Armed or
-	// is known to rest after a cancel: until then it can still arm by itself.
-	arming bool
+	// loaded is there while a recipe may be loaded or about to start, and closed
+	// when it goes; see MayBeLoaded.
+	loaded chan struct{}
 }
 
 // New returns a service with the state saved at statePath, and lets go of the
@@ -178,15 +178,18 @@ func (s *Service) BrewToken(recipeID string) (string, error) {
 	return name, nil
 }
 
-// useToken takes a token, whatever comes of it. Only if the brew before may still
-// be running is the token left for another try.
+// useToken takes a token, whatever comes of it. Only if the machine says it rests
+// and the brew before may still be running, or its recipe loaded, is the token
+// left for another try.
 func (s *Service) useToken(name, recipeID string) (token, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t, ok := s.tokens[name]
 	ok = ok && t.recipe == recipeID && s.clock.Now().Before(t.until)
-	if a := s.unfinished(); ok && a != nil && !a.rested.IsZero() {
-		return token{}, errInDoubt
+	if ok && s.op == nil && s.cancelling == 0 && atRest(s.owner.Status()) == nil {
+		if err := s.inTheWay(); err != nil {
+			return token{}, err
+		}
 	}
 	delete(s.tokens, name)
 	if !ok {

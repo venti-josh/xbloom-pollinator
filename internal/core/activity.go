@@ -69,15 +69,15 @@ func (s *Service) Activity() (Activity, bool) {
 
 // startActivity fails if the operation has been cancelled: Cancel looks at the
 // activity as it cancels, so one that began after that would never end. It also
-// fails if the brew before may still be running.
+// fails if the brew before may still be running, or its recipe loaded.
 func (s *Service) startActivity(o *operation, a Activity) (*activity, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if o.ctx.Err() != nil {
 		return nil, context.Cause(o.ctx)
 	}
-	if s.unfinished() != nil {
-		return nil, errInDoubt
+	if err := s.inTheWay(); err != nil {
+		return nil, err
 	}
 	a.Started = s.clock.Now()
 	s.activity = &activity{Activity: a, over: make(chan struct{})}

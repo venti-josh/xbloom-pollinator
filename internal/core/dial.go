@@ -111,10 +111,10 @@ func (s *Service) PutOnDial(ctx context.Context, ids [3]string, author string) e
 	}
 
 	s.mu.Lock()
-	before, brewing := s.state.Dial, s.unfinished() != nil
+	before, err := s.state.Dial, s.inTheWay()
 	s.mu.Unlock()
-	if brewing {
-		return errInDoubt
+	if err != nil {
+		return err
 	}
 	w := &presetWrite{s: s, o: o, link: st, before: before, auto: st.Machine.State == protocol.AutoSelector || before.AutoAfter}
 	// Kept on disk until the mode is back, for a write that cannot do it.
