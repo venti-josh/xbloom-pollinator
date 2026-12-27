@@ -38,7 +38,9 @@ func (e *ConflictError) Error() string {
 // SaveIf is Save if the recipe is still at the revision base, and returns it as
 // saved, with its new revision. A new recipe, one without an ID, has no base.
 // Saving what the recipe already holds succeeds whatever the base, and writes
-// nothing.
+// nothing of its own. If the last commit does not hold the file, as after a save
+// that failed or an edit by hand, it is first recorded as any change made
+// outside the app, and the answer is an error if it cannot be.
 func (l *Library) SaveIf(r recipe.Recipe, base, author string) (Entry, error) {
 	_, saved, err := l.save(r, &base, author)
 	return saved, err
@@ -51,7 +53,7 @@ func (l *Library) DeleteIf(id, base, author string) error {
 
 // RestoreIf is Restore if the recipe is still at the revision base, "" for one
 // that is deleted, and returns it as restored. Restoring what the recipe already
-// holds succeeds whatever the base, and writes nothing.
+// holds succeeds whatever the base, as with SaveIf.
 func (l *Library) RestoreIf(id, hash, base, author string) (Entry, error) {
 	return l.restore(id, hash, &base, author)
 }

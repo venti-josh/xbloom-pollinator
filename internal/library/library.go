@@ -242,15 +242,20 @@ func (l *Library) save(r recipe.Recipe, base *string, author string) (recipe.Rec
 		if err != nil {
 			return refuse(err)
 		}
-		// Asked for with a base, what is there already needs no history either.
-		if base != nil && same(current) {
+		// What is there already needs no base. It needs no history either if
+		// the last commit holds it. If that does not, as after a commit that
+		// failed, success has to wait until it has been recorded.
+		unchanged := base != nil && same(current)
+		if unchanged && l.recorded(id, current) {
 			return r, entryOf(id, current), nil
 		}
-		if err := checkBase(id, current, base); err != nil {
-			return refuse(err)
-		}
-		if current == nil {
-			return refuse(ErrNotFound)
+		if !unchanged {
+			if err := checkBase(id, current, base); err != nil {
+				return refuse(err)
+			}
+			if current == nil {
+				return refuse(ErrNotFound)
+			}
 		}
 	}
 	held := data // by the file afterwards
@@ -267,6 +272,9 @@ func (l *Library) save(r recipe.Recipe, base *string, author string) (recipe.Rec
 				return err
 			}
 			if same(current) {
+				if !repo.holds(id, current) {
+					return errChanged
+				}
 				held = current
 				return nil
 			}
@@ -371,43 +379,40 @@ func (l *Library) restore(id, hash string, base *string, author string) (Entry, 
 		return refuse(ErrBadID)
 	}
 
+	// As in History, the lock is held only to find the newest commit while the
+	// version is looked for: what a version held does not change.
+	l.mu.Lock()
+	generation := l.generation.Load()
+	repo, err := l.loadForHistory(id)
+	l.mu.Unlock()
+	var data []byte
+	if err == nil {
+		data, err = l.restorable(repo, id, hash)
+	}
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	repo, err := l.loadForHistory(id)
+	if l.generation.Load() != generation {
+		return refuse(errSetAside)
+	}
 	if err != nil {
 		return refuse(err)
-	}
-	versions, _, err := l.walk(repo, id)
-	if err != nil {
-		return refuse(err)
-	}
-	if !slices.ContainsFunc(versions, func(v Version) bool { return v.Hash == hash }) {
-		return refuse(fmt.Errorf("%w: %s has no such version", ErrNotFound, id))
-	}
-	data, err := repo.fileAt(plumbing.NewHash(hash), id+extension)
-	if err != nil {
-		return refuse(fmt.Errorf("restore %s: %w: %w", id, ErrUnreadableVersion, err))
-	}
-	old, err := recipe.Parse(data)
-	if err == nil {
-		if problems := old.Validate(); len(problems) > 0 {
-			err = &recipe.InvalidError{Problems: problems}
-		}
-	}
-	if err != nil {
-		return refuse(fmt.Errorf("that version of %s cannot be restored: %w", id, err))
 	}
 	restored := entryOf(id, data)
+	// there reports whether the file holds the version already.
+	there := func(current []byte) bool { return base != nil && current != nil && bytes.Equal(current, data) }
 	if base != nil {
 		current, err := l.current(id)
 		if err != nil {
 			return refuse(err)
 		}
-		if current != nil && bytes.Equal(current, data) {
+		if there(current) && l.recorded(id, current) {
 			return restored, nil
 		}
-		if err := checkBase(id, current, base); err != nil {
-			return refuse(err)
+		if !there(current) {
+			if err := checkBase(id, current, base); err != nil {
+				return refuse(err)
+			}
 		}
 	}
 	message := "Restore " + id + " to " + hash[:7]
@@ -419,7 +424,10 @@ func (l *Library) restore(id, hash string, base *string, author string) (Entry, 
 		if err != nil {
 			return err
 		}
-		if base != nil && current != nil && bytes.Equal(current, data) {
+		if there(current) {
+			if !repo.holds(id, current) {
+				return errChanged
+			}
 			return nil
 		}
 		if err := checkBase(id, current, base); err != nil {
@@ -431,6 +439,44 @@ func (l *Library) restore(id, hash string, base *string, author string) (Entry, 
 		return refuse(fmt.Errorf("restore %s: %w", id, err))
 	}
 	return restored, nil
+}
+
+// restorable returns what a recipe's file held at a version, if that can be put
+// back.
+func (l *Library) restorable(repo *repository, id, hash string) ([]byte, error) {
+	versions, _, err := l.walk(repo, id)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(versions, func(v Version) bool { return v.Hash == hash }) {
+		return nil, fmt.Errorf("%w: %s has no such version", ErrNotFound, id)
+	}
+	data, err := repo.fileAt(plumbing.NewHash(hash), id+extension)
+	if err != nil {
+		return nil, fmt.Errorf("restore %s: %w: %w", id, ErrUnreadableVersion, err)
+	}
+	old, err := recipe.Parse(data)
+	if err == nil {
+		if problems := old.Validate(); len(problems) > 0 {
+			err = &recipe.InvalidError{Problems: problems}
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("that version of %s cannot be restored: %w", id, err)
+	}
+	return data, nil
+}
+
+// holds reports whether the newest commit has data as the recipe's file.
+func (r *repository) holds(id string, data []byte) bool {
+	e, err := r.tree.FindEntry(id + extension)
+	return err == nil && e.Hash == blobHash(data)
+}
+
+// recorded is holds for the repository as it is, false if it cannot be read.
+func (l *Library) recorded(id string, data []byte) bool {
+	repo, err := l.load()
+	return err == nil && repo.holds(id, data)
 }
 
 // change readies the repository and runs op. If the file it is changing turns
@@ -468,10 +514,8 @@ func (l *Library) write(repo *repository, id string, current, data []byte, messa
 		}
 		// repo is still at the commit before this one. What the caller read may
 		// itself be newer than what was recorded.
-		if now != nil {
-			if e, err := repo.tree.FindEntry(id + extension); err != nil || e.Hash != blobHash(now) {
-				return errChanged
-			}
+		if now != nil && !repo.holds(id, now) {
+			return errChanged
 		}
 		if data != nil {
 			return l.replace(l.path(id), data)

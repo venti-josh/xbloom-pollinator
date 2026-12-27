@@ -89,7 +89,8 @@ func TestSaveIfOfWhatIsThereSucceedsWhateverItsBase(t *testing.T) {
 	r := save(t, l, sample("One"))
 	old := get(t, l, "one").Revision
 	save(t, l, ground(r, 30))
-	// A hand-written file, not recorded yet: an identical save records nothing.
+	// A hand-written file, not recorded yet: an identical save records it, as any
+	// change does, and adds nothing of its own.
 	path := filepath.Join(dir, "one.yaml")
 	text := "# mine\n" + string(ground(r, 30).YAML())
 	write(t, path, []byte(text))
@@ -100,8 +101,8 @@ func TestSaveIfOfWhatIsThereSucceedsWhateverItsBase(t *testing.T) {
 			t.Fatalf("base %q: %+v, %v", base, e, err)
 		}
 	}
-	if read(t, path) != text || commits(t, dir) != 2 {
-		t.Fatal("something was written")
+	if read(t, path) != text || commits(t, dir) != 3 || !inHistory(t, l, dir, "one", text) {
+		t.Fatalf("%d commits", commits(t, dir))
 	}
 }
 

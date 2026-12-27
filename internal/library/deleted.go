@@ -30,6 +30,12 @@ type Deletion struct {
 	Version string // what to give GetVersion or Restore: the newest that can be restored
 }
 
+// lostContent is what a recipe's file held after a commit, but cannot be read.
+type lostContent struct {
+	commit, blob plumbing.Hash
+	renamed      bool // a newer name has been read since
+}
+
 // trail is what history says about one ID.
 type trail struct {
 	name    string // the newest that could be read
@@ -38,24 +44,39 @@ type trail struct {
 	when    time.Time
 	author  string
 	order   int // of the deletion among the commits
+	// lost are the contents newer than version that could not be read, oldest
+	// first. While there are any, version may not be the newest that can be
+	// restored.
+	lost []lostContent
 }
 
 // trails is what history says up to the commit head. History only grows, so it
-// is read once, and afterwards only the commits that are new.
+// is read once, and afterwards only the commits that are new. A part that cannot
+// be read is tried again after brokenAgain, or a restart.
 type trails struct {
 	mu    sync.Mutex // taken before Library.mu
 	head  plumbing.Hash
 	count int
 	byID  map[string]trail
+	// broken is when the history was last found not to be readable to its
+	// start, zero if it was.
+	broken time.Time
 }
+
+const brokenAgain = time.Hour
 
 // Deleted returns the recipes that were deleted and can be restored, the latest
 // deletion first. One that has a file again is not among them, nor one that no
-// version can be restored of. A file removed by hand is first recorded, like any
-// change made outside the app.
+// version can be restored of, nor one whose newest content cannot be read for
+// now: an older one is not passed off as the last.
 //
-// The first call reads the whole history, which takes a while for a long one;
-// later calls read what is new. Saves do not wait for the reading.
+// It may write to history. If a recipe's file has been removed by hand, it first
+// makes the commit that the next change would make, recording every change made
+// outside the app that is still pending.
+//
+// The first call reads the whole history, which takes a while for a long one, so
+// callers should warm it with a call in the background. Later calls read what is
+// new. Saves do not wait for the reading.
 func (l *Library) Deleted() ([]Deletion, error) {
 	l.seen.mu.Lock()
 	defer l.seen.mu.Unlock()
@@ -73,6 +94,9 @@ func (l *Library) Deleted() ([]Deletion, error) {
 	if err == nil {
 		err = l.follow(repo)
 	}
+	if err == nil {
+		readLost(repo, l.seen.byID)
+	}
 	if l.generation.Load() != generation {
 		err = errSetAside
 		l.seen.head = plumbing.ZeroHash
@@ -83,7 +107,7 @@ func (l *Library) Deleted() ([]Deletion, error) {
 
 	var ids []string
 	for id, t := range l.seen.byID {
-		if !t.deleted || t.version == "" {
+		if !t.deleted || t.version == "" || len(t.lost) > 0 {
 			continue
 		}
 		// Anything at all under the name, recorded or not, takes its place.
@@ -123,6 +147,9 @@ func recipeID(e object.TreeEntry) (string, bool) {
 // where it can no longer be read: what is older could not be restored.
 func (l *Library) follow(repo *repository) error {
 	seen := &l.seen
+	if !seen.broken.IsZero() && time.Since(seen.broken) > brokenAgain {
+		seen.head = plumbing.ZeroHash
+	}
 	var newer []plumbing.Hash // newest first
 	var found *object.Commit  // the one seen last time
 	var unread error
@@ -168,22 +195,28 @@ func (l *Library) follow(repo *repository) error {
 		}
 		read++
 		count++
-		addCommit(repo, byID, before, tree, c, count)
+		l.addCommit(repo, byID, before, tree, c, count)
 		before = tree
 	}
 	if unread != nil && read == 0 {
 		return fmt.Errorf("the history of the recipes cannot be read: %w", unread)
 	}
 	seen.byID, seen.count, seen.head = byID, count, plumbing.ZeroHash
-	// What could not be read may be readable next time.
-	if unread == nil && repo.head != nil {
+	if repo.head != nil {
 		seen.head = repo.head.Hash
+	}
+	switch {
+	case unread != nil:
+		slog.Warn("part of the history of the recipes cannot be read: what was deleted before it is not listed", "error", unread)
+		seen.broken = time.Now()
+	case found == nil:
+		seen.broken = time.Time{}
 	}
 	return nil
 }
 
 // addCommit adds to byID one commit, which turned the tree before into tree.
-func addCommit(repo *repository, byID map[string]trail, before, tree *object.Tree, c *object.Commit, order int) {
+func (l *Library) addCommit(repo *repository, byID map[string]trail, before, tree *object.Tree, c *object.Commit, order int) {
 	for _, e := range tree.Entries {
 		id, ok := recipeID(e)
 		if old, err := before.FindEntry(e.Name); !ok || err == nil && old.Hash == e.Hash {
@@ -191,13 +224,14 @@ func addCommit(repo *repository, byID map[string]trail, before, tree *object.Tre
 		}
 		t := byID[id]
 		t.deleted = false
-		if data, err := repo.blob(e.Hash); err == nil {
-			if r, err := recipe.Parse(data); err == nil {
-				t.name = r.Name
-				if len(r.Validate()) == 0 {
-					t.version = c.Hash.String()
-				}
+		data, err := repo.blob(e.Hash)
+		if err != nil {
+			if _, told := l.warned.LoadOrStore("history "+e.Hash.String(), true); !told {
+				slog.Warn("cannot read a version of a recipe in history: it is not listed as deleted until it can be", "file", e.Name, "error", err)
 			}
+			t.lost = append(t.lost, lostContent{commit: c.Hash, blob: e.Hash})
+		} else {
+			t.read(data, c.Hash)
 		}
 		byID[id] = t
 	}
@@ -208,6 +242,50 @@ func addCommit(repo *repository, byID map[string]trail, before, tree *object.Tre
 		}
 		t := byID[id]
 		t.deleted, t.when, t.author, t.order = true, c.Author.When, c.Author.Name, order
+		byID[id] = t
+	}
+}
+
+// read takes in what the file held after a commit, newer than all read so far.
+func (t *trail) read(data []byte, commit plumbing.Hash) {
+	r, err := recipe.Parse(data)
+	if err != nil {
+		return
+	}
+	t.name = r.Name
+	for i := range t.lost {
+		t.lost[i].renamed = true
+	}
+	if len(r.Validate()) == 0 {
+		t.version, t.lost = commit.String(), nil
+	}
+}
+
+// readLost tries again to read what could not be, newest first. One that can be
+// restored is the version to offer; one that cannot makes way for those before.
+func readLost(repo *repository, byID map[string]trail) {
+	for id, t := range byID {
+		for len(t.lost) > 0 {
+			last := t.lost[len(t.lost)-1]
+			data, err := repo.blob(last.blob)
+			if err != nil {
+				break
+			}
+			t.lost = t.lost[:len(t.lost)-1]
+			r, err := recipe.Parse(data)
+			if err != nil {
+				continue
+			}
+			if !last.renamed {
+				t.name = r.Name
+				for i := range t.lost {
+					t.lost[i].renamed = true
+				}
+			}
+			if len(r.Validate()) == 0 {
+				t.version, t.lost = last.commit.String(), nil
+			}
+		}
 		byID[id] = t
 	}
 }

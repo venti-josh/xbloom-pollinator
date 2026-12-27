@@ -139,23 +139,120 @@ func TestDeletedOffersOnlyWhatCanBeRestored(t *testing.T) {
 	}
 }
 
-func TestDeletedWithUnreadableHistory(t *testing.T) {
+// spoilable empties a git object and returns how to put it back.
+func spoilable(t *testing.T, dir, hash string) (repair func()) {
+	t.Helper()
+	path := filepath.Join(dir, ".git", "objects", hash[:2], hash[2:])
+	held := []byte(read(t, path))
+	spoil(t, dir, hash)
+	return func() { write(t, path, held) }
+}
+
+// reads returns how many commits Deleted reads, and what it lists.
+func reads(t *testing.T, l *Library) (int, []string) {
+	t.Helper()
+	n := 0
+	l.onWalk = func() { n++ }
+	defer func() { l.onWalk = nil }()
+	ids := deletedIDs(t, l)
+	return n, ids
+}
+
+func TestDeletedWhenTheLastContentCannotBeRead(t *testing.T) {
 	l, dir := open(t)
 	r := save(t, l, sample("One"))
 	save(t, l, ground(r, 30))
 	content := get(t, l, "one").Revision
+	del(t, l, "one", "owner")
+	repair := spoilable(t, dir, content)
+	log := logged(t)
+	for range 2 {
+		if got := deleted(t, l); len(got) != 0 {
+			t.Fatalf("an older version is offered as the last: %+v", got)
+		}
+	}
+	if n := strings.Count(log.String(), "level=WARN"); n != 1 {
+		t.Fatalf("reported %d times: %q", n, log)
+	}
+	// Readable again: it is listed, without reading the history once more.
+	repair()
+	n, ids := reads(t, l)
+	if n != 0 || !slices.Equal(ids, []string{"one"}) {
+		t.Fatalf("read %d commits, listed %v", n, ids)
+	}
+	if e, err := l.GetVersion("one", deleted(t, l)[0].Version); err != nil || e.Recipe.Grind != 30 {
+		t.Fatalf("GetVersion = %+v, %v", e, err)
+	}
+}
+
+func TestDeletedWhenAnEarlierContentCannotBeRead(t *testing.T) {
+	l, dir := open(t)
+	r := save(t, l, sample("One"))
+	content := get(t, l, "one").Revision
+	save(t, l, ground(r, 30))
 	del(t, l, "one", "owner")
 	spoil(t, dir, content)
 	got := deleted(t, l)
 	if len(got) != 1 {
 		t.Fatalf("Deleted = %+v", got)
 	}
-	if e, err := l.GetVersion("one", got[0].Version); err != nil || e.Recipe.Grind != 50 {
+	if e, err := l.GetVersion("one", got[0].Version); err != nil || e.Recipe.Grind != 30 {
 		t.Fatalf("GetVersion = %+v, %v", e, err)
 	}
+}
 
+// What can be restored despite a lost version that came after it, but could not
+// be restored anyway, is offered once that can be told.
+func TestDeletedWhenASpoiltVersionCannotBeRead(t *testing.T) {
+	l, dir := open(t)
+	save(t, l, sample("One"))
+	path := filepath.Join(dir, "one.yaml")
+	write(t, path, []byte("{{{ garbage"))
+	save(t, l, sample("Two"))
+	del(t, l, "one", "owner")
+	repair := spoilable(t, dir, blobHash([]byte("{{{ garbage")).String())
+	if ids := deletedIDs(t, l); len(ids) != 0 {
+		t.Fatalf("listed %v", ids)
+	}
+	repair()
+	if got := deleted(t, l); len(got) != 1 || got[0].Name != "One" {
+		t.Fatalf("Deleted = %+v", got)
+	}
+}
+
+func TestDeletedReadsABrokenHistoryOnce(t *testing.T) {
+	l, dir := open(t)
+	save(t, l, sample("One"))
+	del(t, l, "one", "owner")
+	deletion := history(t, l, "one")[0].Hash
+	save(t, l, sample("Two"))
+	save(t, l, sample("Three"))
+	del(t, l, "two", "owner")
+	repair := spoilable(t, dir, deletion)
+	if n, ids := reads(t, l); n == 0 || !slices.Equal(ids, []string{"two"}) {
+		t.Fatalf("read %d, listed %v", n, ids)
+	}
+	if n, ids := reads(t, l); n != 0 || !slices.Equal(ids, []string{"two"}) {
+		t.Fatalf("again: read %d, listed %v", n, ids)
+	}
+	del(t, l, "three", "owner")
+	if n, ids := reads(t, l); n != 1 || !slices.Equal(ids, []string{"three", "two"}) {
+		t.Fatalf("after a change: read %d, listed %v", n, ids)
+	}
+	// Now and then the break is tried again.
+	repair()
+	if n, _ := reads(t, l); n != 0 {
+		t.Fatalf("too soon: read %d", n)
+	}
+	l.seen.broken = l.seen.broken.Add(-2 * brokenAgain)
+	if n, ids := reads(t, l); n != 6 || !slices.Equal(ids, []string{"three", "two", "one"}) {
+		t.Fatalf("later: read %d, listed %v", n, ids)
+	}
+}
+
+func TestDeletedWithUnreadableHistory(t *testing.T) {
+	l, dir := open(t)
 	// What is behind a break cannot be restored, so is not offered.
-	l, dir = open(t)
 	save(t, l, sample("One"))
 	del(t, l, "one", "owner")
 	deletion := history(t, l, "one")[0].Hash
