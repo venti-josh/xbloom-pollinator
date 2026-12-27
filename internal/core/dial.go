@@ -111,8 +111,11 @@ func (s *Service) PutOnDial(ctx context.Context, ids [3]string, author string) e
 	}
 
 	s.mu.Lock()
-	before := s.state.Dial
+	before, brewing := s.state.Dial, s.unfinished() != nil
 	s.mu.Unlock()
+	if brewing {
+		return errInDoubt
+	}
 	w := &presetWrite{s: s, o: o, link: st, before: before, auto: st.Machine.State == protocol.AutoSelector || before.AutoAfter}
 	// Kept on disk until the mode is back, for a write that cannot do it.
 	if err := s.change(func(st *state) { st.Dial.AutoAfter = w.auto }); err != nil {
@@ -122,14 +125,18 @@ func (s *Service) PutOnDial(ctx context.Context, ids [3]string, author string) e
 	for i, r := range recipes {
 		a.Slots[i] = r.Name
 	}
-	if err := w.claim(st.Machine.State); err != nil { // nothing was sent
+	err = w.claim(st.Machine.State)
+	if err == nil {
+		w.activity, err = s.startActivity(o, a)
+	}
+	if err != nil { // nothing was sent
+		w.yield()
 		s.change(func(st *state) { st.Dial.AutoAfter = before.AutoAfter }) // Problem tells about an error
 		if linkGone(err) {
 			return errDialUntouched.because(err)
 		}
 		return err
 	}
-	w.activity = s.startActivity(o, a, st)
 	return w.run(frames, recipes)
 }
 

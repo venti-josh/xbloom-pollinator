@@ -13,7 +13,8 @@ import (
 // Brew loads a recipe and starts it. It returns nil once the machine has said
 // that it is brewing, and only then. confirmed is a person's word that the cup
 // and the water are in place, and token comes from BrewToken. A refusal uses the
-// token up, except ErrNotConfirmed.
+// token up, except ErrNotConfirmed and, as a rule, the one that says that the
+// machine may still be brewing.
 //
 // Until the first frame is sent, the end of ctx ends the call. After that the
 // brew no longer depends on the caller: a closed browser tab must not leave the
@@ -56,9 +57,9 @@ func (s *Service) Brew(ctx context.Context, recipeID, token string, confirmed bo
 	}
 
 	b := &brew{s: s, o: o, link: st, author: author}
-	b.activity = s.startActivity(o, Activity{Kind: KindBrew, RecipeID: r.ID, RecipeName: r.Name, Author: author}, st)
-	if b.activity == nil {
-		return context.Cause(o.ctx)
+	b.activity, err = s.startActivity(o, Activity{Kind: KindBrew, RecipeID: r.ID, RecipeName: r.Name, Author: author})
+	if err != nil {
+		return err
 	}
 	if err := b.run(steps); err != nil {
 		return b.fail(err)
@@ -306,6 +307,7 @@ func (s *Service) Cancel(_ context.Context) error {
 	case s.op != nil && s.op.kind != kindRelease:
 		s.op.cancel(ErrCancelled)
 	}
+	s.unfinished() // a brew that is over is not cancelled
 	a := s.activity
 	if a != nil && a.Kind == KindBrew && a.Outcome == Running {
 		a.cancelling++
@@ -347,11 +349,12 @@ var cancelCode = commandCode(protocol.Cancel())
 // halt sends cancel once and returns nil if the machine is then known to be
 // neither loaded, nor counting down, nor brewing. A machine with nothing to
 // cancel acknowledges and reports no state. That is believed at once, unless the
-// machine may still be about to arm. Then only a state it reports after the
-// acknowledgement is, or one that still holds after the wait.
+// machine may still be about to arm, or a brew was seen running and has not
+// ended: a resting state from before is then no answer. Only a state it reports
+// after the acknowledgement is, or one that still holds after the wait.
 func (s *Service) halt() error {
 	s.mu.Lock()
-	quick := !s.arming
+	quick := !s.arming && s.unfinished() == nil
 	s.mu.Unlock()
 	var acknowledged, reported bool
 	atRest := func() bool { return harmless(s.owner.Status().Machine.State) }

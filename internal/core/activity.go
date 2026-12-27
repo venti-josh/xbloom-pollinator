@@ -40,7 +40,10 @@ type Activity struct {
 	Started    time.Time
 	Ended      time.Time // zero while it is running
 	Outcome    Outcome
-	Detail     string // a sentence about the outcome, or ""
+	// Detail is a sentence about the outcome, or "". While a brew is running it
+	// is empty unless the machine says that it rests, too soon for a finished
+	// brew: then it says that the machine may still be brewing.
+	Detail string
 }
 
 type activity struct {
@@ -48,6 +51,7 @@ type activity struct {
 	brewing    bool          // the machine has reported it
 	since      time.Time     // when it did
 	shortest   time.Duration // from then to the end of the recipe
+	rested     time.Time     // since when the machine says it rests, or zero; see judge
 	cancelling int           // calls to Cancel that run or succeeded
 	over       chan struct{} // closed when it has ended
 }
@@ -63,23 +67,21 @@ func (s *Service) Activity() (Activity, bool) {
 	return s.activity.Activity, true
 }
 
-// startActivity returns nil if the operation has been cancelled. Cancel looks at
-// the activity as it cancels, so one that began after that would never end.
-func (s *Service) startActivity(o *operation, a Activity, st link.Status) *activity {
+// startActivity fails if the operation has been cancelled: Cancel looks at the
+// activity as it cancels, so one that began after that would never end. It also
+// fails if the brew before may still be running.
+func (s *Service) startActivity(o *operation, a Activity) (*activity, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if o.ctx.Err() != nil {
-		return nil
+		return nil, context.Cause(o.ctx)
 	}
-	if last := s.activity; last != nil {
-		// The machine is at rest, and the one who follows it may not have
-		// noticed yet.
-		s.judge(last, st)
-		s.finishLocked(last, Unknown, "")
+	if s.unfinished() != nil {
+		return nil, errInDoubt
 	}
 	a.Started = s.clock.Now()
 	s.activity = &activity{Activity: a, over: make(chan struct{})}
-	return s.activity
+	return s.activity, nil
 }
 
 func (s *Service) finish(a *activity, o Outcome, detail string) {
@@ -102,6 +104,7 @@ func (s *Service) cancelled(a *activity, err error) {
 	defer s.mu.Unlock()
 	if err != nil {
 		a.cancelling-- // the brew may go on, and end by itself
+		s.judge(a, s.owner.Status())
 	}
 	switch {
 	case err == nil:
@@ -115,15 +118,20 @@ func (s *Service) cancelled(a *activity, err error) {
 	// Otherwise the brew may be going on, and is still followed.
 }
 
-// judge ends a brew that was seen running if the status says how it ended. It
-// needs mu.
+// judge takes in what the machine says about a brew that was seen running, and
+// ends it if that is how it ended. It needs mu.
 //
 // The machine says 0x24 when the coffee is ready, but that can be missed, and
 // some reports have a brew end in 0x41. Both 0x41 and 0x01 also follow a brew
-// that was stopped at the machine, so by themselves they count as done only if
+// that was stopped at the machine. So by themselves they count as done only if
 // the recipe has had the time to run to its end.
+//
+// Before that they put the brew in doubt: such a report can also be a stray one,
+// and the machine then brews on, at first in silence. The activity goes on until
+// the machine has rested for restHold, or a Cancel is confirmed, because its end
+// lets others use the machine.
 func (s *Service) judge(a *activity, st link.Status) {
-	if !a.brewing {
+	if !a.brewing || a.Outcome != Running {
 		return
 	}
 	if st.Link != link.Connected {
@@ -136,15 +144,41 @@ func (s *Service) judge(a *activity, st link.Status) {
 	case protocol.Error:
 		s.finishLocked(a, Refused, complaint(st.Machine.ErrorCode))
 	case protocol.Idle, protocol.AutoSelector:
-		switch {
-		case a.cancelling > 0:
-			s.finishLocked(a, Cancelled, "")
-		case s.clock.Now().Sub(a.since) >= a.shortest:
-			s.finishLocked(a, Done, "")
-		default:
-			s.finishLocked(a, Unknown, "The brew ended, but the machine did not confirm that it was finished.")
+		now := s.clock.Now()
+		if a.rested.IsZero() {
+			a.rested, a.Detail = now, errInDoubt.Message
 		}
+		switch {
+		case a.cancelling > 0: // Cancel ends it once it is confirmed
+		case a.rested.Sub(a.since) >= a.shortest:
+			s.finishLocked(a, Done, "")
+		case now.Sub(a.rested) >= restHold:
+			s.finishLocked(a, Unknown, "The brew ended, but the machine did not confirm that it was finished.")
+			a.Ended = a.rested
+		}
+	default:
+		a.rested, a.Detail = time.Time{}, ""
 	}
+}
+
+// restHold is how long a machine must rest before a brew that seems to have
+// ended early is over. After 0x22 it can grind for about 20 s without a word.
+const restHold = 30 * time.Second
+
+var errInDoubt = ErrNotReady.saying("The machine may still be brewing. Wait half a minute, or cancel it.")
+
+// unfinished returns the brew that was seen running and has not ended by the
+// machine's present state, or nil. It needs mu.
+func (s *Service) unfinished() *activity {
+	a := s.activity
+	if a == nil || !a.brewing {
+		return nil
+	}
+	s.judge(a, s.owner.Status()) // follow may not have got there yet
+	if a.Outcome != Running {
+		return nil
+	}
+	return a
 }
 
 // follow watches a brew until it has ended. Every subscription begins with the
@@ -153,6 +187,35 @@ func (s *Service) follow(a *activity) {
 	defer s.wg.Done()
 	limit := s.clock.NewTimer(3*a.shortest + 10*time.Minute)
 	defer limit.Stop()
+
+	// hold goes off when the machine has rested for long enough since rested.
+	var hold link.Timer
+	var held <-chan time.Time
+	var rested time.Time
+	due := false
+	judge := func(st link.Status) {
+		s.mu.Lock()
+		s.judge(a, st)
+		since := a.rested
+		s.mu.Unlock()
+		if since.Equal(rested) {
+			return
+		}
+		if hold != nil {
+			hold.Stop()
+		}
+		hold, held, rested, due = nil, nil, since, false
+		if !since.IsZero() {
+			hold = s.clock.NewTimer(restHold)
+			held = hold.C()
+		}
+	}
+	defer func() {
+		if hold != nil {
+			hold.Stop()
+		}
+	}()
+
 	for {
 		updates, unsubscribe := s.owner.Subscribe()
 		heard := false
@@ -162,10 +225,10 @@ func (s *Service) follow(a *activity) {
 			case st, open = <-updates:
 				if open {
 					heard = true
-					s.mu.Lock()
-					s.judge(a, st)
-					s.mu.Unlock()
+					judge(st)
 				}
+			case <-held:
+				due = true
 			case <-limit.C():
 				s.finish(a, Unknown, "The machine never said that the brew had ended.")
 			case <-s.ctx.Done():
@@ -173,6 +236,11 @@ func (s *Service) follow(a *activity) {
 			case <-a.over:
 				unsubscribe()
 				return
+			}
+			// What has arrived is looked at first: it can be a Brewing.
+			if due && len(updates) == 0 {
+				due = false
+				judge(s.owner.Status())
 			}
 		}
 		if !heard { // the link's owner has stopped

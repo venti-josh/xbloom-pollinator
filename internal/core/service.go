@@ -178,13 +178,18 @@ func (s *Service) BrewToken(recipeID string) (string, error) {
 	return name, nil
 }
 
-// useToken takes a token, whatever comes of it.
+// useToken takes a token, whatever comes of it. Only if the brew before may still
+// be running is the token left for another try.
 func (s *Service) useToken(name, recipeID string) (token, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t, ok := s.tokens[name]
+	ok = ok && t.recipe == recipeID && s.clock.Now().Before(t.until)
+	if a := s.unfinished(); ok && a != nil && !a.rested.IsZero() {
+		return token{}, errInDoubt
+	}
 	delete(s.tokens, name)
-	if !ok || t.recipe != recipeID || !s.clock.Now().Before(t.until) {
+	if !ok {
 		return token{}, ErrBadToken
 	}
 	return t, nil

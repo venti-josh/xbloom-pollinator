@@ -753,6 +753,10 @@ func TestTheOutcomeIsFollowed(t *testing.T) {
 			r.brew("one").want(nil)
 			r.clock.Advance(after)
 			r.setState(0x41)
+			if after+30*time.Second < 145*time.Second {
+				r.wantOutcome(Running)
+			}
+			r.clock.Advance(31 * time.Second)
 			if a := r.wantOutcome(Unknown); !strings.Contains(a.Detail, "did not confirm") {
 				t.Fatalf("detail = %q", a.Detail)
 			}
