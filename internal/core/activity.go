@@ -46,8 +46,9 @@ type Activity struct {
 type activity struct {
 	Activity
 	brewing    bool          // the machine has reported it
-	cancelling bool          // Cancel was called
-	shortest   time.Duration // it cannot be finished sooner
+	since      time.Time     // when it did
+	shortest   time.Duration // from then to the end of the recipe
+	cancelling int           // calls to Cancel that run or succeeded
 	over       chan struct{} // closed when it has ended
 }
 
@@ -99,6 +100,9 @@ func (s *Service) finishLocked(a *activity, o Outcome, detail string) {
 func (s *Service) cancelled(a *activity, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err != nil {
+		a.cancelling-- // the brew may go on, and end by itself
+	}
 	switch {
 	case err == nil:
 		s.judge(a, s.owner.Status())
@@ -117,7 +121,7 @@ func (s *Service) cancelled(a *activity, err error) {
 // The machine says 0x24 when the coffee is ready, but that can be missed, and
 // some reports have a brew end in 0x41. Both 0x41 and 0x01 also follow a brew
 // that was stopped at the machine, so by themselves they count as done only if
-// the recipe can have run to its end.
+// the recipe has had the time to run to its end.
 func (s *Service) judge(a *activity, st link.Status) {
 	if !a.brewing {
 		return
@@ -133,12 +137,12 @@ func (s *Service) judge(a *activity, st link.Status) {
 		s.finishLocked(a, Refused, complaint(st.Machine.ErrorCode))
 	case protocol.Idle, protocol.AutoSelector:
 		switch {
-		case a.cancelling:
+		case a.cancelling > 0:
 			s.finishLocked(a, Cancelled, "")
-		case s.clock.Now().Sub(a.Started) >= a.shortest:
+		case s.clock.Now().Sub(a.since) >= a.shortest:
 			s.finishLocked(a, Done, "")
 		default:
-			s.finishLocked(a, Unknown, "The brew stopped before the recipe can have finished.")
+			s.finishLocked(a, Unknown, "The brew ended, but the machine did not confirm that it was finished.")
 		}
 	}
 }
@@ -178,16 +182,24 @@ func (s *Service) follow(a *activity) {
 	}
 }
 
-// shortest is less than the time the recipe takes: the water and the pauses
-// between the pours, without the grinding, and a little off for the machine's
-// own idea of a millilitre.
+// grindTime is how long the machine can grind (docs/protocol.md, "Machine
+// states").
+const grindTime = 20 * time.Second
+
+// shortest is how long a brew must have been running for its end to count as
+// done without the machine saying so: the grinding, the water and the pauses
+// between the pours. A machine that grinds faster can be done sooner, and that is
+// then reported as not confirmed.
 func shortest(r recipe.Recipe) time.Duration {
 	seconds := 0.0
+	if r.Grind > 0 {
+		seconds = grindTime.Seconds()
+	}
 	for i, p := range r.Pours {
 		seconds += float64(p.VolumeML) / p.FlowRate
 		if i < len(r.Pours)-1 {
 			seconds += float64(p.PauseS)
 		}
 	}
-	return time.Duration(0.8 * seconds * float64(time.Second))
+	return time.Duration(seconds * float64(time.Second))
 }

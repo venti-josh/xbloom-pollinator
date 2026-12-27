@@ -37,10 +37,8 @@ func (s *Service) Brew(ctx context.Context, recipeID, token string, confirmed bo
 		return err
 	}
 	defer s.end(o)
-	st, err := s.ready(ctx, o)
-	if err != nil {
-		return err
-	}
+	// All that reads the memory card comes before the look at the machine, so
+	// that nothing slow lies between that and the first frame.
 	r, err := s.recipe(recipeID)
 	if err != nil {
 		return ErrRecipeChanged.because(err)
@@ -51,6 +49,10 @@ func (s *Service) Brew(ctx context.Context, recipeID, token string, confirmed bo
 	steps, err := protocol.LoadSteps(r)
 	if err != nil {
 		return ErrNoRecipe.saying("The machine cannot take this recipe.").because(err)
+	}
+	st, err := s.ready(ctx, o)
+	if err != nil {
+		return err
 	}
 
 	b := &brew{s: s, o: o, link: st, author: author}
@@ -96,11 +98,12 @@ func (b *brew) run(steps []protocol.Step) error {
 
 	// What was seen by this brew's own Sends is what allows commit and start.
 	// The status can only forbid them, for something that came in between.
-	switch st := b.s.owner.Status().Machine; st.State {
-	case protocol.Brewing:
+	switch st := b.s.owner.Status().Machine; {
+	case st.State == protocol.Brewing:
 		return nil // someone pressed the button on the machine
-	case protocol.Armed, protocol.Loading, protocol.Unknown: // Loading can arrive after Armed
-	case protocol.Error:
+	case st.State == protocol.Armed || st.State == protocol.Loading: // Loading can arrive after Armed
+	case st.State == protocol.Unknown && st.Raw == 0: // the link has gone, as send will say
+	case st.State == protocol.Error:
 		return b.refusal(sighting{failure: st.ErrorCode}, nil)
 	default:
 		return ErrNotAcknowledged.saying("The machine was used by hand while the recipe was loading.")
@@ -122,16 +125,18 @@ func (b *brew) run(steps []protocol.Step) error {
 	// counting down: sent into a running brew it aborts it.
 	//
 	// Two notifications can arrive swapped on Linux. Commit gives
-	// AwaitingConfirm and then, often at once, what became of it:
-	//   - Brewing, AwaitingConfirm: Brewing has ended the wait above, whatever
-	//     follows, so there is no start.
-	//   - Error, AwaitingConfirm: the same.
-	//   - at rest or Done, AwaitingConfirm: the countdown may be over or still
-	//     on. The last state alone would allow start; over counts here, so there
-	//     is none, and the machine is cancelled.
-	// So a swap can cost a brew, which is then reported, and never sends start
-	// where the right order would not have.
-	if commit.last != protocol.AwaitingConfirm || commit.over {
+	// AwaitingConfirm and then, often at once, what became of it. Swapped, the
+	// last state alone would allow start:
+	//   - Brewing or Error, AwaitingConfirm: the first has ended the wait above,
+	//     whatever follows, so there is no start.
+	//   - at rest, Done, Armed or a code this project does not know (it could
+	//     mean brewing), AwaitingConfirm: the countdown may be over or still on.
+	//     The first counts as doubt, so there is no start, and the machine is
+	//     cancelled.
+	//   - Loading, AwaitingConfirm: Loading belongs to the load, before commit,
+	//     and does not stand in the way.
+	// So a swap can cost a brew, which is then reported, but adds no start.
+	if commit.last != protocol.AwaitingConfirm || commit.doubt {
 		return ErrNotAcknowledged
 	}
 	switch b.s.owner.Status().Machine.State {
@@ -140,6 +145,9 @@ func (b *brew) run(steps []protocol.Step) error {
 		return nil // it began at the last moment
 	default:
 		return ErrNotAcknowledged
+	}
+	if err := b.s.mayStart(b.author); err != nil { // switched off during the wait
+		return err
 	}
 	start, err := b.press(protocol.Start(), startWait)
 	if start.brewing {
@@ -152,7 +160,7 @@ func (b *brew) run(steps []protocol.Step) error {
 type sighting struct {
 	last    protocol.State
 	brewing bool
-	over    bool // at rest or done: nothing is counting down
+	doubt   bool // something after which it may not be counting down
 	failure int  // the code of an Error state
 }
 
@@ -166,15 +174,22 @@ func (g *sighting) see(e protocol.Event) {
 		g.brewing = true
 	case protocol.Error:
 		g.failure = e.ErrorCode
-	case protocol.Idle, protocol.AutoSelector, protocol.Done:
-		g.over = true
+	case protocol.Loading, protocol.AwaitingConfirm:
+	default:
+		g.doubt = true
 	}
 }
 
 // press sends commit or start and watches what comes of it. Each has one call,
-// outside any loop. If the machine brews or refuses before the frame is out, the
-// frame is held back: ending the context does that, as nothing is written for a
-// call whose context has ended. So the sighting counts, before the error.
+// outside any loop. If the machine brews or refuses between this Send's turn on
+// the owner's queue and the write, the frame is held back: ending the context
+// does that, as nothing is written for a call whose context has ended. So the
+// sighting counts, before the error.
+//
+// A known limit: what the machine reports after the caller's look at the status
+// and before this Send has its turn is seen by nobody, and the frame goes out.
+// The two follow each other directly, so that is a matter of microseconds. A
+// start sent into a brew that began just then aborts it.
 func (b *brew) press(frame []byte, wait time.Duration) (sighting, error) {
 	ctx, cancel := context.WithCancel(b.o.ctx)
 	defer cancel()
@@ -202,7 +217,7 @@ func (b *brew) send(ctx context.Context, steps []protocol.Step, wait func(protoc
 func (b *brew) arming(on bool) {
 	b.s.mu.Lock()
 	defer b.s.mu.Unlock()
-	b.o.arming = on
+	b.s.arming = on
 }
 
 // refusal says why there is no brew after a Send, and is never nil.
@@ -242,12 +257,9 @@ func (b *brew) fail(err error) error {
 	if b.committed && !b.refused || why != nil {
 		outcome = Unknown
 	}
-	b.s.mu.Lock()
-	quick := !b.o.arming
-	b.s.mu.Unlock()
 	stopped := link.ErrLinkLost
 	if b.s.sameLink(b.link) {
-		stopped = b.s.halt(quick)
+		stopped = b.s.halt()
 	}
 	switch {
 	case stopped == nil:
@@ -274,29 +286,29 @@ func (b *brew) lost(err error) error {
 // Cancel stops whatever the machine is brewing or has loaded, also when someone
 // started it at the machine. It interrupts a running Brew, after which that
 // sends nothing more. It returns nil once the machine is known not to be loaded,
-// counting down or brewing.
+// counting down or brewing. A machine that then still reports a problem may go on
+// once it has water or beans, so that is ErrCancelUnconfirmed too.
 //
 // It takes up to about ten seconds with a machine that does not answer. It does
 // not stop because ctx ends: whoever asked for it still wants it. While
-// presets are being written it returns ErrBusy, because half a set hangs the
-// machine.
+// PutOnDial sends its frames it returns ErrBusy, because half a set hangs the
+// machine. Before that, and while PutOnDial waits for the memory card, it ends
+// PutOnDial too.
 func (s *Service) Cancel(_ context.Context) error {
 	s.mu.Lock()
-	quick := true
 	switch {
 	case s.closed:
 		s.mu.Unlock()
 		return ErrClosed
-	case s.op != nil && s.op.kind == KindDial:
+	case s.op != nil && s.op.sending:
 		s.mu.Unlock()
-		return ErrBusy.saying("Recipes are being written to the dial, so nothing is brewing. Try again in a few seconds.")
-	case s.op != nil && s.op.kind == KindBrew:
-		quick = !s.op.arming
+		return ErrBusy.saying("Recipes are being written to the dial. Try again in a few seconds. If the machine is brewing, stop it at the machine.")
+	case s.op != nil && s.op.kind != kindRelease:
 		s.op.cancel(ErrCancelled)
 	}
 	a := s.activity
-	if a != nil && a.Outcome == Running {
-		a.cancelling = true
+	if a != nil && a.Kind == KindBrew && a.Outcome == Running {
+		a.cancelling++
 	} else {
 		a = nil
 	}
@@ -310,16 +322,18 @@ func (s *Service) Cancel(_ context.Context) error {
 		s.wg.Done()
 	}()
 
-	err := s.halt(quick)
+	err := s.halt()
 	if errors.Is(err, link.ErrTimeout) {
 		// A cancel that comes while the machine is arming does nothing, and it
 		// arms afterwards. Unlike start, a cancel can be repeated.
-		err = s.halt(quick)
+		err = s.halt()
 	}
 	if a != nil {
 		s.cancelled(a, err)
 	}
-	switch {
+	switch st := s.owner.Status().Machine; {
+	case err == nil && st.State == protocol.Error:
+		return ErrCancelUnconfirmed.saying("The cancel was sent, but the machine still reports a problem. " + complaint(st.ErrorCode))
 	case err == nil:
 		return nil
 	case errors.Is(err, link.ErrNotConnected):
@@ -332,10 +346,13 @@ var cancelCode = commandCode(protocol.Cancel())
 
 // halt sends cancel once and returns nil if the machine is then known to be
 // neither loaded, nor counting down, nor brewing. A machine with nothing to
-// cancel acknowledges and reports no state. If quick, that is believed at once.
-// Otherwise the machine may still be about to arm, so only a state it reports
-// after the acknowledgement is, or one that still holds after the wait.
-func (s *Service) halt(quick bool) error {
+// cancel acknowledges and reports no state. That is believed at once, unless the
+// machine may still be about to arm. Then only a state it reports after the
+// acknowledgement is, or one that still holds after the wait.
+func (s *Service) halt() error {
+	s.mu.Lock()
+	quick := !s.arming
+	s.mu.Unlock()
 	var acknowledged, reported bool
 	atRest := func() bool { return harmless(s.owner.Status().Machine.State) }
 	_, err := s.owner.Send(context.Background(), oneStep(protocol.Cancel()), func(e protocol.Event) bool {
@@ -350,7 +367,12 @@ func (s *Service) halt(quick bool) error {
 		return false
 	}, cancelWait)
 	if errors.Is(err, link.ErrTimeout) && (acknowledged || reported) && atRest() {
-		return nil
+		err = nil
+	}
+	if err == nil && !quick {
+		s.mu.Lock()
+		s.arming = false
+		s.mu.Unlock()
 	}
 	return err
 }
@@ -367,7 +389,7 @@ func harmless(s protocol.State) bool {
 // watch follows a brew that is running, until its outcome is known.
 func (s *Service) watch(a *activity, r recipe.Recipe) {
 	s.mu.Lock()
-	a.brewing, a.shortest = true, shortest(r)
+	a.brewing, a.since, a.shortest = true, s.clock.Now(), shortest(r)
 	s.mu.Unlock()
 	s.wg.Add(1) // the operation is still counted, so Close is waiting
 	go s.follow(a)

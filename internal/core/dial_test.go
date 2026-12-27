@@ -356,3 +356,154 @@ func TestPutOnDialWithAFullCard(t *testing.T) {
 		must(t, os.Remove(r.path+tempSuffix))
 	})
 }
+
+// holdWrite stops the nth write of the state file from now, when the file is
+// there and not yet synced. The machine can then be used by hand.
+func (r *rig) holdWrite(n int) (held <-chan struct{}, release func()) {
+	h, hold := make(chan struct{}), make(chan struct{})
+	r.s.afterRename = func() error {
+		if n--; n == 0 {
+			close(h)
+			<-hold
+		}
+		return nil
+	}
+	return h, func() { close(hold) }
+}
+
+// A brew is begun at the machine while the state file is being written.
+func TestBrewByHandDuringADialWrite(t *testing.T) {
+	for _, before := range []bool{false, true} { // the dial was stale before
+		for write := 1; write <= 2; write++ {
+			if before && write == 2 {
+				continue // stale is on disk already, so there is no second write
+			}
+			t.Run(fmt.Sprintf("write %d, stale before %v", write, before), func(t *testing.T) {
+				connected(t, func(r *rig) {
+					r.put("one", "two", "three").want(nil)
+					if before {
+						must(t, r.s.change(func(st *state) { st.Dial.Stale = true }))
+					}
+					sent := len(r.m.Frames())
+					held, release := r.holdWrite(write)
+					c := r.put("four", "", "")
+					r.until(held, time.Minute)
+					first := len(r.m.Frames())
+					r.setState(0x22)
+					release()
+					c.want(ErrNotReady)
+					if write == 1 && first != sent {
+						t.Fatalf("sent %#04x before the first write", r.codes(sent))
+					}
+					if after := r.codes(first); len(after) != 0 {
+						t.Fatalf("sent %#04x into a brew", after)
+					}
+					r.wantDial(before, "one", "two", "three")
+					r.cancel().want(nil)
+					r.boot()
+					r.wantDial(before, "one", "two", "three")
+					// The mode is put back by the next write, if it was changed.
+					if got := r.s.state.Dial.AutoAfter; got != (write == 2) {
+						t.Fatalf("autoAfter = %v", got)
+					}
+				})
+			})
+		}
+	}
+}
+
+// The brew can be cancelled while the file is being written, and before that.
+func TestCancelBeforeTheDialFrames(t *testing.T) {
+	for write := 1; write <= 2; write++ {
+		connected(t, func(r *rig) {
+			held, release := r.holdWrite(write)
+			c := r.put("one", "two", "three")
+			r.until(held, time.Minute)
+			r.setState(0x22)
+			r.cancel().want(nil)
+			release()
+			c.want(ErrCancelled)
+			if n := count(r.codes(0), cmdPreset); n != 0 {
+				t.Fatalf("%d presets sent", n)
+			}
+			r.wantDial(false, "", "", "")
+			r.wantSent(0, 0, 1)
+			if !r.m.Auto() {
+				t.Fatal("left in Pro mode")
+			}
+		})
+	}
+	service(t, func(r *rig) { // while it waits for the machine's state
+		r.silentAboutItsState()
+		c := r.put("one", "two", "three")
+		r.clock.Advance(time.Second)
+		r.setState(0x10)
+		c.want(ErrNotReady)
+	})
+	service(t, func(r *rig) {
+		r.silentAboutItsState()
+		c := r.put("one", "two", "three")
+		r.clock.Advance(time.Second)
+		stop := r.cancel()
+		c.want(ErrCancelled)
+		r.wantSent(0, 0, 1)
+		stop.wait()
+		if n := count(r.codes(0), cmdMode); n != 0 {
+			t.Fatal("frames were sent")
+		}
+	})
+}
+
+func TestTheLinkIsLostDuringADialSave(t *testing.T) {
+	for write := 1; write <= 2; write++ {
+		connected(t, func(r *rig) {
+			held, release := r.holdWrite(write)
+			c := r.put("one", "two", "three")
+			r.until(held, time.Minute)
+			sent := len(r.m.Frames())
+			r.m.DropLink()
+			r.clock.Advance(10 * time.Second) // connected again
+			release()
+			c.want(ErrLinkLost)
+			for _, cmd := range r.codes(sent) {
+				if cmd != 0x1FA4 && cmd != 0x1F56 {
+					t.Fatalf("sent %#04x on the next connection", cmd)
+				}
+			}
+			r.wantDial(false, "", "", "")
+		})
+	}
+}
+
+// The last save fails after the file was replaced, so the disk says that all is
+// well. The next write must still mark it stale before its first preset.
+func TestStaleIsWrittenAfterAHalfFailedSave(t *testing.T) {
+	connected(t, func(r *rig) {
+		n := 0
+		r.s.afterRename = func() error {
+			if n++; n == 3 {
+				return errors.New("no sync")
+			}
+			return nil
+		}
+		r.put("one", "two", "three").want(ErrNotSaved)
+		r.wantDial(true, "", "", "")
+		checked := 0
+		r.tr.write = func(b []byte) {
+			if f, _ := protocol.Decode(b); f.Cmd == cmdPreset {
+				data, err := os.ReadFile(r.path)
+				must(t, err)
+				st, err := parseState(data)
+				must(t, err)
+				if !st.Dial.Stale {
+					t.Error("not stale on disk")
+				}
+				checked++
+			}
+		}
+		r.put("one", "two", "three").want(nil)
+		if checked != 3 {
+			t.Fatalf("%d presets", checked)
+		}
+	})
+}

@@ -107,22 +107,40 @@ func (s *Service) PutOnDial(ctx context.Context, ids [3]string, author string) e
 	}
 	st, err := s.ready(ctx, o)
 	if err != nil {
-		return err
+		return dialCancelled(err)
 	}
 
 	s.mu.Lock()
-	auto := st.Machine.State == protocol.AutoSelector || s.state.Dial.AutoAfter
+	before := s.state.Dial
 	s.mu.Unlock()
+	w := &presetWrite{s: s, o: o, link: st, before: before, auto: st.Machine.State == protocol.AutoSelector || before.AutoAfter}
 	// Kept on disk until the mode is back, for a write that cannot do it.
-	if err := s.change(func(st *state) { st.Dial.AutoAfter = auto }); err != nil {
+	if err := s.change(func(st *state) { st.Dial.AutoAfter = w.auto }); err != nil {
 		return err
 	}
 	a := Activity{Kind: KindDial, Author: author}
 	for i, r := range recipes {
 		a.Slots[i] = r.Name
 	}
-	w := &presetWrite{s: s, link: st, activity: s.startActivity(o, a, st), auto: auto}
+	if err := w.claim(st.Machine.State); err != nil { // nothing was sent
+		s.change(func(st *state) { st.Dial.AutoAfter = before.AutoAfter }) // Problem tells about an error
+		if linkGone(err) {
+			return errDialUntouched.because(err)
+		}
+		return err
+	}
+	w.activity = s.startActivity(o, a, st)
 	return w.run(frames, recipes)
+}
+
+var errDialUntouched = ErrLinkLost.saying("Lost the link to the machine. The recipes on the dial were not changed.")
+
+// dialCancelled gives a cancelled preset write its own text.
+func dialCancelled(err error) error {
+	if err == error(ErrCancelled) {
+		return ErrCancelled.saying("Writing to the dial was cancelled. The recipes on it were not changed.")
+	}
+	return err
 }
 
 func (s *Service) recipesFor(ids [3]string) (recipes [3]recipe.Recipe, err error) {
@@ -150,10 +168,40 @@ func (s *Service) recipesFor(ids [3]string) (recipes [3]recipe.Recipe, err error
 
 type presetWrite struct {
 	s        *Service
+	o        *operation
 	link     link.Status // when it began
+	before   dialState
 	activity *activity
 	auto     bool // the mode to go back to
 }
+
+// claim is called right before frames are sent, and after every write to the
+// memory card, which can take seconds: someone may have used the machine
+// meanwhile. The machine must be in the given state, on the same link. From here
+// to yield Cancel is refused.
+func (w *presetWrite) claim(want protocol.State) error {
+	w.s.mu.Lock()
+	defer w.s.mu.Unlock()
+	if w.o.ctx.Err() != nil {
+		return dialCancelled(context.Cause(w.o.ctx))
+	}
+	if !w.s.sameLink(w.link) {
+		return link.ErrLinkLost
+	}
+	if w.s.owner.Status().Machine.State != want {
+		return errByHand
+	}
+	w.o.sending = true
+	return nil
+}
+
+func (w *presetWrite) yield() {
+	w.s.mu.Lock()
+	defer w.s.mu.Unlock()
+	w.o.sending = false
+}
+
+var errByHand = ErrNotReady.saying("Someone used the machine just now, so the recipes on the dial were not changed. Try again when it is at rest.")
 
 // run follows docs/protocol.md, "Dial presets".
 func (w *presetWrite) run(frames [][]byte, recipes [3]recipe.Recipe) error {
@@ -162,15 +210,21 @@ func (w *presetWrite) run(frames [][]byte, recipes [3]recipe.Recipe) error {
 	}
 	// On disk before the first preset is on its way, so that a power cut from
 	// here on is found at the next start.
-	if err := w.s.change(func(st *state) { st.Dial.Stale = true }); err != nil {
+	w.yield()
+	err := w.s.change(func(st *state) { st.Dial.Stale = true })
+	if err == nil {
+		err = w.claim(protocol.Idle)
+	}
+	if err != nil {
 		return w.fail(err, false)
 	}
 	if err := w.presets(frames); err != nil {
 		return w.fail(err, true)
 	}
 	restored := w.restore()
+	w.yield()
 	now := w.s.clock.Now()
-	err := w.s.change(func(st *state) {
+	err = w.s.change(func(st *state) {
 		st.Dial = dialState{AutoAfter: w.auto && !restored}
 		for i, r := range recipes {
 			st.Dial.Slots[i] = &savedSlot{Recipe: r, WrittenAt: now.UTC()}
@@ -208,11 +262,7 @@ func (w *presetWrite) toPro() error {
 	settle := w.s.clock.NewTimer(protocol.PresetSettle)
 	defer settle.Stop()
 	<-settle.C()
-	switch w.s.owner.Status().Machine.State {
-	case protocol.Idle, protocol.Loading, protocol.Unknown:
-		return nil
-	}
-	return ErrNotReady.saying("The machine was used by hand just now. Try again.")
+	return w.claim(protocol.Idle)
 }
 
 var errRejected = errors.New("core: the machine is in Auto mode and rejected the presets")
@@ -252,9 +302,15 @@ func (w *presetWrite) presets(frames [][]byte) error {
 }
 
 // restore puts the mode back, and reports whether that is known to have worked.
+// It sends nothing to a machine that someone has begun to use.
 func (w *presetWrite) restore() bool {
 	if !w.auto {
 		return true
+	}
+	switch w.s.owner.Status().Machine.State {
+	case protocol.Idle, protocol.AutoSelector, protocol.SavingPresets, protocol.PresetsSaved:
+	default:
+		return false
 	}
 	return nil == w.send(oneStep(protocol.SetMode(true)), func(e protocol.Event) bool {
 		return e.Kind == protocol.KindState && e.State == protocol.AutoSelector ||
@@ -273,28 +329,35 @@ func (w *presetWrite) send(steps []protocol.Step, wait func(protocol.Event) bool
 }
 
 // fail ends a write that did not succeed. begun says that presets may have
-// reached the machine; the disk already says stale then.
+// reached the machine, so that the dial stays stale. Otherwise the record is as
+// before.
 func (w *presetWrite) fail(err error, begun bool) error {
 	outcome := Unknown
 	var known *Error
 	switch {
 	case linkGone(err) && begun:
-		known, outcome = ErrPresetsNotSaved.saying("Lost the link to the machine while writing the dial. If it shows RETRY, turn it off and on. Then write all three again."), LinkLost
+		known, outcome = ErrPresetsNotSaved.saying("Lost the link to the machine while writing the dial. If it shows RETRY, try turning it off and on. Then write all three again."), LinkLost
 	case linkGone(err):
-		known, outcome = ErrLinkLost.saying("Lost the link to the machine. The recipes on the dial were not changed."), LinkLost
+		known, outcome = errDialUntouched, LinkLost
 	case begun:
 		known = ErrPresetsNotSaved
 	case !errors.As(err, &known):
 		known, outcome = ErrNotAcknowledged.saying("The machine did not go to Pro mode. The recipes on the dial were not changed."), Refused
+	case errors.Is(err, ErrCancelled):
+		outcome = Cancelled
 	default:
 		outcome = Refused
 	}
 	known = known.because(err)
-	if w.restore() {
-		// If this cannot be saved, the next write goes back to Auto mode, which
-		// is where the machine is now. Problem tells about the card.
-		w.s.change(func(st *state) { st.Dial.AutoAfter = false })
-	} else {
+	restored := w.restore()
+	w.yield()
+	// If this cannot be saved, the next change is written in any case. Problem
+	// tells about the card.
+	w.s.change(func(st *state) {
+		st.Dial.AutoAfter = w.auto && !restored
+		st.Dial.Stale = begun || w.before.Stale
+	})
+	if !restored {
 		known = known.saying(sentences(known.Message, "The machine may also have been left in Pro mode: press its middle dial three times for Auto."))
 	}
 	w.s.finish(w.activity, outcome, known.Message)

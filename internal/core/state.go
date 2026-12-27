@@ -115,7 +115,7 @@ func (s *Service) load() error {
 	// next start would take this for a new installation and let agents brew.
 	if err := s.write(s.state); err != nil {
 		slog.Error("could not save the state", "reason", err)
-		s.problem = ErrNotSaved.because(err)
+		s.problem, s.unsaved = ErrNotSaved.because(err), true
 		return nil
 	}
 	s.problem = ErrStateLost
@@ -164,6 +164,11 @@ func (s *Service) write(st state) error {
 	if err := os.Rename(s.path+tempSuffix, s.path); err != nil {
 		return err
 	}
+	if s.afterRename != nil {
+		if err := s.afterRename(); err != nil {
+			return err
+		}
+	}
 	return syncDir(s.path)
 }
 
@@ -178,7 +183,9 @@ func syncDir(path string) error {
 }
 
 // change edits the state, on disk first. After an error, which is ErrNotSaved,
-// it is as before.
+// it is as before in memory. What the disk holds is not known then: the new file
+// may be there but not synced. So the next change is written even if it changes
+// nothing.
 func (s *Service) change(edit func(*state)) error {
 	s.disk.Lock()
 	defer s.disk.Unlock()
@@ -192,7 +199,7 @@ func (s *Service) changeOnDisk(edit func(*state)) error {
 	s.mu.Unlock()
 	edit(&next)
 	s.mu.Lock()
-	same := next == s.state
+	same := next == s.state && !s.unsaved
 	s.mu.Unlock()
 	if same {
 		return nil
@@ -202,10 +209,10 @@ func (s *Service) changeOnDisk(edit func(*state)) error {
 	defer s.mu.Unlock()
 	if err != nil {
 		slog.Error("could not save the state", "reason", err)
-		s.problem = ErrNotSaved.because(err)
+		s.problem, s.unsaved = ErrNotSaved.because(err), true
 		return s.problem
 	}
-	s.state, s.problem = next, nil
+	s.state, s.problem, s.unsaved = next, nil, false
 	return nil
 }
 
@@ -233,23 +240,36 @@ func (s *Service) Problem() error {
 func (s *Service) Settings() Settings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.state.Settings
+	settings := s.state.Settings
+	if s.turningOff > 0 {
+		settings.AgentStartEnabled = false
+	}
+	return settings
 }
 
 // SetSettings changes them. A release that is running keeps its end. After
 // ErrNotSaved they are as before, except that agents stay switched off if that
-// was asked for.
+// was asked for. That holds from the moment of the call, however slow the card.
 func (s *Service) SetSettings(settings Settings) error {
 	if !settings.valid() {
 		return ErrBadSettings
 	}
+	off := !settings.AgentStartEnabled
+	if off {
+		s.mu.Lock()
+		s.turningOff++
+		s.mu.Unlock()
+	}
 	s.disk.Lock()
 	defer s.disk.Unlock()
 	err := s.changeOnDisk(func(st *state) { st.Settings = settings })
-	if err != nil && !settings.AgentStartEnabled {
+	if off {
 		s.mu.Lock()
-		s.state.Settings.AgentStartEnabled = false
+		s.state.Settings.AgentStartEnabled = false // also if it could not be saved
+		s.turningOff--
 		s.mu.Unlock()
+	}
+	if err != nil && off {
 		return ErrNotSaved.saying("Brewing from agents is off, but this could not be saved to the memory card. It may be on again after a restart.").because(err)
 	}
 	return err
@@ -281,8 +301,9 @@ func (s *Service) Release() error {
 	s.mu.Lock()
 	running := s.activity != nil && s.activity.Outcome == Running
 	s.mu.Unlock()
+	brewing := ErrBusy.saying("The machine is brewing. Let go of it when it is done, or cancel first.")
 	if running || dangerous(s.owner.Status().Machine.State) {
-		return ErrBusy.saying("The machine is brewing. Let go of it when it is done, or cancel first.")
+		return brewing
 	}
 
 	s.disk.Lock()
@@ -296,6 +317,10 @@ func (s *Service) Release() error {
 	}
 	if err := s.changeOnDisk(func(st *state) { st.Release = r }); err != nil {
 		return err
+	}
+	if dangerous(s.owner.Status().Machine.State) { // begun by hand while the card was written
+		s.insist(func(st *state) { st.Release = nil }) // Problem and the log tell about an error
+		return brewing
 	}
 	s.release(r, true)
 	return nil

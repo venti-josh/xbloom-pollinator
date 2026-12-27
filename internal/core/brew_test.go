@@ -359,7 +359,6 @@ func TestNoStartWithoutAwaitingConfirm(t *testing.T) {
 		"brewing before awaiting confirm":   swap(0x1E),
 		"awaiting confirm lost":             lose(0x1E),
 		"awaiting confirm and brewing lost": lose(0x1E, 0x22),
-		"brewing before armed":              nil,
 	}
 	for name, filter := range filters {
 		t.Run(name, func(t *testing.T) {
@@ -389,9 +388,6 @@ func TestNoStartWithoutAwaitingConfirm(t *testing.T) {
 	// Any state but AwaitingConfirm after it, also when the two were swapped.
 	for _, code := range []byte{0x41, 0x01, 0x24, 0x1F, 0x0C, 0x77} {
 		for _, swapped := range []bool{false, true} {
-			if swapped && (code == 0x1F || code == 0x77) {
-				continue // these do not say that the countdown is over
-			}
 			t.Run(fmt.Sprintf("%#02x swapped=%v", code, swapped), func(t *testing.T) {
 				service(t, func(r *rig) {
 					if swapped {
@@ -432,7 +428,7 @@ func TestSomeoneAtTheMachineDuringTheLoad(t *testing.T) {
 func TestNoCommitAfterArmedHasPassed(t *testing.T) {
 	for code, want := range map[byte]error{
 		0x22: nil, // confirmed at the machine
-		0x1E: ErrNotAcknowledged, 0x41: ErrNotAcknowledged, 0x01: ErrNotAcknowledged, 0x24: ErrNotAcknowledged, 0x0C: ErrRefused,
+		0x1E: ErrNotAcknowledged, 0x41: ErrNotAcknowledged, 0x01: ErrNotAcknowledged, 0x24: ErrNotAcknowledged, 0x0C: ErrRefused, 0x77: ErrNotAcknowledged,
 	} {
 		t.Run(fmt.Sprintf("%#02x", code), func(t *testing.T) {
 			connected(t, func(r *rig) {
@@ -749,10 +745,26 @@ func TestTheOutcomeIsFollowed(t *testing.T) {
 		r.setState(0x01)
 		r.wantOutcome(Done)
 	})
-	brewing(t, func(r *rig) { // stopped at the machine, long before the end
-		r.clock.Advance(20 * time.Second)
+	// Stopped at the machine: 125 s of pours and pauses come after about 20 s of
+	// grinding.
+	for _, after := range []time.Duration{20 * time.Second, 90 * time.Second, 120 * time.Second, 140 * time.Second} {
+		connected(t, func(r *rig) {
+			r.set(commitWaits) // so that loading and the commit wait take long
+			r.brew("one").want(nil)
+			r.clock.Advance(after)
+			r.setState(0x41)
+			if a := r.wantOutcome(Unknown); !strings.Contains(a.Detail, "did not confirm") {
+				t.Fatalf("detail = %q", a.Detail)
+			}
+		})
+	}
+	brewing(t, func(r *rig) { // a cancel that failed, and a brew that went on
+		r.set(func(b *fakemachine.Behavior) { b.Mute = true })
+		r.cancel().want(ErrCancelUnconfirmed)
+		r.set(func(b *fakemachine.Behavior) { b.Mute = false })
+		r.clock.Advance(3 * time.Minute)
 		r.setState(0x41)
-		r.wantOutcome(Unknown)
+		r.wantOutcome(Done)
 	})
 	brewing(t, func(r *rig) {
 		r.m.DropLink()
@@ -838,5 +850,77 @@ func TestAWholeBrew(t *testing.T) {
 		}
 		cancel()
 		<-played
+	})
+}
+
+// Agents are switched off while the machine counts down.
+func TestAgentSwitchedOffBeforeStart(t *testing.T) {
+	connected(t, func(r *rig) {
+		r.set(commitWaits)
+		token := r.token("one")
+		c := r.begin(func() error { return r.s.Brew(context.Background(), "one", token, true, "agent:x") })
+		r.clock.Advance(6 * time.Second)
+		r.wantSent(1, 0, 0)
+		must(t, r.s.SetSettings(Settings{ReleaseHours: 2}))
+		c.want(ErrAgentStartOff)
+		r.wantSent(1, 0, 1)
+		r.wantState(protocol.AutoSelector)
+	})
+}
+
+// The recipe is read before the machine is looked at, so that no slow read lies
+// between the look and the first frame.
+func TestTheRecipeIsReadBeforeTheMachineIsLookedAt(t *testing.T) {
+	ownLibrary(t, func(r *rig) {
+		token := r.token("one")
+		must(t, r.lib.Delete("one", "owner"))
+		r.setState(0x10)
+		wantErr(t, r.s.Brew(context.Background(), "one", token, true, "owner"), ErrRecipeChanged)
+	})
+}
+
+// The first cancel of a machine that may still arm fails; the next one must not
+// believe that it rests either.
+func TestASecondCancelDuringArming(t *testing.T) {
+	service(t, func(r *rig) {
+		r.connect()
+		r.filter(lose(0x1D, 0x1F))
+		c := r.brew("one")
+		r.clock.Advance(3400 * time.Millisecond)
+		r.set(func(b *fakemachine.Behavior) { b.Mute = true })
+		r.cancel().want(ErrCancelUnconfirmed)
+		c.want(ErrCancelled)
+		r.set(func(b *fakemachine.Behavior) { b.Mute = false })
+		r.filter(nil)
+
+		second := r.cancel()
+		r.clock.Advance(time.Second)
+		if !second.running() {
+			t.Fatalf("the second cancel returned %v at once", second.err)
+		}
+		r.setState(0x1F)
+		second.want(nil)
+		r.wantState(protocol.AutoSelector)
+	})
+}
+
+// A machine that waits for beans may go on when it gets them.
+func TestCancelWhileTheMachineReportsAProblem(t *testing.T) {
+	connected(t, func(r *rig) {
+		r.setState(0x0F)
+		c := r.cancel()
+		c.want(ErrCancelUnconfirmed)
+		if !strings.Contains(c.err.Error(), "screen before") {
+			t.Fatalf("message = %q", c.err)
+		}
+		r.wantSent(0, 0, 1)
+	})
+	connected(t, func(r *rig) {
+		r.set(func(b *fakemachine.Behavior) { b.NoBeans = true })
+		c := r.brew("one")
+		c.want(ErrRefused)
+		if !strings.Contains(c.err.Error(), "screen before") {
+			t.Fatalf("message = %q", c.err)
+		}
 	})
 }

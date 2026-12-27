@@ -55,6 +55,7 @@ type Service struct {
 	// it: so mu is never held while writing, and Cancel never takes disk.
 	disk        sync.Mutex
 	stopRelease context.CancelFunc // ends the goroutine of a release; under disk
+	afterRename func() error       // for tests: just before the directory is synced
 
 	mu         sync.Mutex
 	closed     bool
@@ -64,7 +65,12 @@ type Service struct {
 	tokens     map[string]token
 	order      []string // tokens by age, used ones included
 	state      state    // replaced, never changed in place
+	unsaved    bool     // the file may differ from state
+	turningOff int      // calls that are switching agents off
 	problem    error
+	// arming is true from when a recipe goes out until the machine says Armed or
+	// is known to rest after a cancel: until then it can still arm by itself.
+	arming bool
 }
 
 // New returns a service with the state saved at statePath, and lets go of the
@@ -97,12 +103,13 @@ func (s *Service) Close() {
 type operation struct {
 	kind Kind
 	// ctx carries a brew up to its first sign of brewing. Its cause is
-	// ErrCancelled or ErrClosed. A preset write has one that never ends.
+	// ErrCancelled or ErrClosed. That of a preset write ends only through Cancel,
+	// and not while sending.
 	ctx    context.Context
 	cancel context.CancelCauseFunc
-	// arming is true from when the recipe goes out until the machine says
-	// Armed: it can still arm by itself. Under Service.mu.
-	arming bool
+	// sending is true while a preset write sends its frames, when Cancel is
+	// refused. Under Service.mu.
+	sending bool
 }
 
 const kindRelease Kind = "release"
@@ -272,11 +279,11 @@ func atRest(st link.Status) error {
 	case protocol.Done:
 		return ErrNotReady.saying("The coffee is ready. Lift the cup first.")
 	case protocol.SavingPresets:
-		return ErrNotReady.saying("The machine is saving the dial. If it shows RETRY, turn it off and on.")
+		return ErrNotReady.saying("The machine is saving the dial. If it shows RETRY, try turning it off and on.")
 	case protocol.PresetsSaved:
 		return ErrNotReady.saying("The machine has just saved the dial. Try again in a few seconds.")
 	case protocol.Error:
-		return ErrNotReady.saying(complaint(st.Machine.ErrorCode) + " Then clear the message on the machine.")
+		return ErrNotReady.saying(complaint(st.Machine.ErrorCode) + " Clear the message there first.")
 	}
 	return ErrNotReady.saying("The machine has not said what it is doing. Check it, then try again.")
 }
@@ -285,9 +292,9 @@ func atRest(st link.Status) error {
 func complaint(code int) string {
 	switch code {
 	case 0x0C:
-		return "The machine is out of water. Fill the tank."
+		return "The machine is out of water. Look at its screen before you refill it: it may go on with the brew."
 	case 0x0F:
-		return "The machine is out of beans. Fill the grinder."
+		return "The machine is out of beans. Look at its screen before you refill them: it may go on with the brew."
 	}
 	return "The machine reports a problem. Look at its screen."
 }
