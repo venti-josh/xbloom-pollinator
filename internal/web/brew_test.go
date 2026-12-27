@@ -11,6 +11,7 @@ import (
 
 	"github.com/venti-josh/xbloom-pollinator/internal/core"
 	"github.com/venti-josh/xbloom-pollinator/internal/fakemachine"
+	"github.com/venti-josh/xbloom-pollinator/internal/link"
 	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
 )
 
@@ -271,7 +272,11 @@ func TestNothingElseBrews(t *testing.T) {
 func TestCancelWhileTheDialWriteBegins(t *testing.T) {
 	offline(t, func(r *rig) {
 		r.m.Set(func(b *fakemachine.Behavior) { b.NoStateReport, b.ShortAck = true, true })
-		r.clock.Advance(3 * time.Second)
+		r.clock.Advance(0)
+		r.m.DropLink() // it may have connected before that
+		for i := 0; i == 0 || i < 60 && r.o.Status().Link != link.Connected; i++ {
+			r.clock.Advance(time.Second)
+		}
 		write := r.begin(request("POST", "/dial", url.Values{"a": {"one"}, "b": {"two"}, "c": {"three"}}))
 		if !write.running() {
 			r.Fatal("the test needs a write that is waiting for the machine")
