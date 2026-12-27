@@ -226,8 +226,17 @@ type agent struct {
 	*sdk.ClientSession
 }
 
-// agent connects a client in memory. It has to be closed.
+// agent connects a client in memory, which looks at the machine as it is told to
+// do first. It has to be closed.
 func (r *rig) agent(name string) *agent {
+	r.Helper()
+	a := r.stranger(name)
+	a.status()
+	return a
+}
+
+// stranger is agent without the look.
+func (r *rig) stranger(name string) *agent {
 	r.Helper()
 	near, far := sdk.NewInMemoryTransports()
 	_, err := r.s.mcp.Connect(context.Background(), far, nil)

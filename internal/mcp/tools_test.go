@@ -46,7 +46,7 @@ func TestToolList(t *testing.T) {
 			}
 			if tool.Name == "start_brew" {
 				r.wantIn(tool.Description, "Pours near-boiling water. Ask the person to confirm a cup is under the dripper and water is in the tank, in this conversation, before calling. Set person_confirmed_cup_and_water only if they said so.",
-					"holds for one brew", "doesn't mean that nothing was brewed", "machine_status", "cancel_brew stops it at any time")
+					"holds for one call", "empty cup", "doesn't mean that nothing was brewed", "machine_status", "cancel_brew stops it at any time")
 				r.wantIn(string(schema), `"required":["recipe_id","revision","person_confirmed_cup_and_water"]`)
 			}
 		}

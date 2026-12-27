@@ -47,6 +47,7 @@ func (r *rig) open(h *httptest.Server, name, version string) *agent {
 	r.Helper()
 	a, err := r.dial(h, name, version)
 	must(r.T, err)
+	a.status()
 	return a
 }
 
@@ -321,5 +322,30 @@ func TestSlowCall(t *testing.T) {
 			t.Error("the call ended early")
 		}
 		p.ok(nil)
+	})
+}
+
+// Two windows of one program share its name, but not what they have seen.
+func TestSameNameInTwoSessions(t *testing.T) {
+	kitchen(t, func(r *rig) {
+		h := r.site()
+		defer h.Close()
+		a, b := r.open(h, "claude-code", legacy), r.open(h, "claude-code", legacy)
+		defer a.Close()
+		defer b.Close()
+		in := r.brewArgs("one")
+		r.play(func() {
+			a.call("start_brew", in).ok(nil)
+			r.clock.Advance(5 * time.Minute)
+			b.status()
+			a.call("start_brew", in).fails("")
+			r.wantBrews(1)
+			b.call("start_brew", in).ok(nil)
+			r.clock.Advance(5 * time.Minute)
+			a.status()
+			b.call("start_brew", in).fails("")
+			a.call("start_brew", in).ok(nil)
+			r.wantBrews(3)
+		})
 	})
 }

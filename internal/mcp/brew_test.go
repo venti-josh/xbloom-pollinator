@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -46,7 +48,7 @@ func TestBrewOfAChangedRecipe(t *testing.T) {
 		in := r.brewArgs("one")
 		r.edit("one")
 		r.silent(func() {
-			r.wantIn(a.call("start_brew", in).fails(core.ErrRecipeChanged.Message)[1], "get_recipe", "ask them again")
+			r.wantIn(a.call("start_brew", in).fails(core.ErrRecipeChanged.Message)[1], "get_recipe", usedUp)
 			in["revision"] = ""
 			a.call("start_brew", in).fails(core.ErrRecipeChanged.Message)
 			in["recipe_id"] = "none"
@@ -97,6 +99,8 @@ func TestTwoStartsAtOnce(t *testing.T) {
 		other.fails("A brew is being started. Wait for it, or cancel it.")
 		first.ok(nil)
 		r.wantBrews(1)
+		b.call("start_brew", r.brewArgs("two")).fails("")
+		b.status()
 		b.call("start_brew", r.brewArgs("two")).fails("The machine is brewing. Wait until it is done.")
 		r.wantBrews(1)
 	})
@@ -121,7 +125,6 @@ func TestOneConfirmationOneBrew(t *testing.T) {
 			}
 			r.wantBrews(1)
 
-			// Another conversation has its own confirmation.
 			b := r.agent("other")
 			defer b.Close()
 			b.call("start_brew", r.brewArgs("two")).ok(nil)
@@ -217,7 +220,7 @@ func TestOneAttempt(t *testing.T) {
 				defer a.Close()
 				c.spoil(r)
 				texts := a.call("start_brew", r.brewArgs("one")).fails("")
-				r.wantIn(texts[1], "Don't call start_brew again by yourself", "machine_status")
+				r.wantIn(texts[1], "This was not tried again", "machine_status", usedUp)
 				r.clock.Advance(time.Minute)
 				commits := 0
 				for _, code := range r.codes(0) {
@@ -304,6 +307,10 @@ func TestStatusOfEachState(t *testing.T) {
 		return look{allowed: true, link: link.Status{Link: link.Connected, Machine: protocol.Event{State: s, ErrorCode: code}}}
 	}
 	brew := core.Activity{Kind: core.KindBrew, Started: began}
+	doubt, lost := brew, brew
+	doubt.Detail = "The machine may still be brewing."
+	lost.Outcome, lost.Ended = core.LinkLost, began.Add(time.Minute)
+	noted := link.Status{Link: link.MachineOff, Note: link.NoteBrew}
 	for name, c := range map[string]struct {
 		x     look
 		state string
@@ -318,7 +325,7 @@ func TestStatusOfEachState(t *testing.T) {
 		"confirm":           {in(protocol.AwaitingConfirm, 0), "about to brew", "about to brew"},
 		"brewing":           {in(protocol.Brewing, 0), "brewing", "is brewing"},
 		"paused":            {in(protocol.Paused, 0), "paused", "paused"},
-		"done":              {in(protocol.Done, 0), "coffee ready", "lifted"},
+		"done":              {in(protocol.Done, 0), "coffee ready", "lift the cup"},
 		"no water":          {in(protocol.Error, 0x0C), "problem", "out of water"},
 		"no beans":          {in(protocol.Error, 0x0F), "problem", "out of beans"},
 		"problem":           {in(protocol.Error, 1), "problem", "reports a problem"},
@@ -332,7 +339,8 @@ func TestStatusOfEachState(t *testing.T) {
 		"agents off":        {look{link: idle}, "idle", "Only the owner can switch it on"},
 		"being started":     {look{allowed: true, starting: true, link: idle}, "idle", "being started"},
 		"loaded by a brew":  {look{allowed: true, activity: brew, loaded: true, link: idle}, "idle", "being started"},
-		"in doubt":          {look{allowed: true, activity: brew, link: idle}, "idle", "may still be brewing"},
+		"in doubt":          {look{allowed: true, activity: doubt, link: idle}, "idle", "may still be brewing"},
+		"just begun":        {look{allowed: true, activity: brew, link: idle}, "idle", "being started"},
 		"may be loaded":     {look{allowed: true, loaded: true, link: idle}, "idle", "may still be loaded"},
 		"dials are written": {look{allowed: true, activity: core.Activity{Kind: core.KindDial}, link: idle}, "idle", "written to the dials"},
 	} {
@@ -341,6 +349,31 @@ func TestStatusOfEachState(t *testing.T) {
 			t.Errorf("%s: %+v", name, got)
 		}
 		t.Run(name, func(t *testing.T) { (&rig{T: t}).wantIn(got.Message, c.says) })
+	}
+	// A brew that may be going on is what the message says first.
+	for name, x := range map[string]look{
+		"lost, off":                 {allowed: true, activity: lost, link: link.Status{Link: link.MachineOff}},
+		"lost, connecting":          {allowed: true, activity: lost},
+		"lost, agents off":          {activity: lost},
+		"lost, released":            {allowed: true, activity: lost, released: true, link: link.Status{Link: link.Released}},
+		"loaded, off":               {allowed: true, loaded: true, link: link.Status{Link: link.MachineOff}},
+		"loaded, connecting":        {allowed: true, loaded: true},
+		"begun at the machine, off": {allowed: true, link: noted},
+	} {
+		if got := x.view().Message; !strings.HasPrefix(got, "The link to the machine was lost during a brew, which may still be running or about to start: the person has to look at the machine now.") {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	off := in(protocol.Brewing, 0)
+	off.allowed = false
+	if got := off.view().Message; !strings.HasPrefix(got, "A brew can't start now. The machine is brewing. ") || !strings.Contains(got, "switched off") {
+		t.Errorf("brewing with agents off: %q", got)
+	}
+	if got := in(protocol.Done, 0).view().Message; !strings.Contains(got, "ask the person again") || !strings.Contains(got, "empty cup") {
+		t.Errorf("done: %q", got)
+	}
+	if got := (look{allowed: true, activity: brew, link: idle}).view().Message; strings.Contains(got, "cancel_brew") {
+		t.Errorf("just begun: %q", got)
 	}
 	x := look{allowed: true, link: idle}
 	x.link.StateInferred = true
@@ -399,4 +432,150 @@ func TestStatusBeforeTheMachineIsReached(t *testing.T) {
 			t.Errorf("status = %+v", st)
 		}
 	})
+}
+
+// A cancel that comes while start_brew still reads the recipe, when the core
+// knows of no brew yet, stops it all the same, whoever sent it.
+func TestCancelBeforeTheCoreKnows(t *testing.T) {
+	for _, stage := range []string{"reading", "read"} {
+		for _, who := range []string{"the same session", "another agent"} {
+			t.Run(stage+", "+who, func(t *testing.T) {
+				kitchen(t, func(r *rig) {
+					a, b := r.agent("claude"), r.agent("other")
+					defer a.Close()
+					defer b.Close()
+					if who == "the same session" {
+						b = a
+					}
+					release := make(chan struct{})
+					r.s.hold = func(at string) {
+						if at == stage {
+							<-release
+						}
+					}
+					p := a.begin("start_brew", r.brewArgs("one"))
+					if !p.running() {
+						t.Fatal("start_brew has returned")
+					}
+					b.begin("cancel_brew", nil).ok(nil)
+					close(release)
+					r.wantIn(p.fails(core.ErrCancelled.Message)[1], usedUp)
+					r.clock.Advance(time.Minute)
+					if sent := r.codes(0); slices.Contains(sent, cmdCommit) || slices.Contains(sent, cmdStart) || slices.Contains(sent, cmdGrinder) {
+						t.Errorf("sent %#04x", sent)
+					}
+					r.wantBrews(0)
+					r.s.hold = func(string) {}
+					a.call("start_brew", r.brewArgs("one")).ok(nil) // a new one is not stopped
+					r.wantBrews(1)
+				})
+			})
+		}
+	}
+}
+
+// Nor can one slip in while a cancel is waiting for the machine.
+func TestStartDuringACancel(t *testing.T) {
+	kitchen(t, func(r *rig) {
+		a := r.agent("claude")
+		defer a.Close()
+		r.m.Set(func(b *fakemachine.Behavior) { b.Mute = true })
+		release := make(chan struct{})
+		r.s.hold = func(at string) {
+			if at == "read" {
+				<-release
+			}
+		}
+		stop := a.begin("cancel_brew", nil)
+		if !stop.running() {
+			t.Fatal("cancel_brew has returned")
+		}
+		p := a.begin("start_brew", r.brewArgs("one"))
+		r.until(stop.done)
+		r.m.Set(func(b *fakemachine.Behavior) { b.Mute = false })
+		close(release)
+		p.fails("A brew is being cancelled. Try again in a few seconds.")
+		r.wantBrews(0)
+	})
+}
+
+// Whatever refuses a start, the person has to be asked again: a sentence such as
+// "Lift the cup first" must not become a call on the old confirmation.
+func TestEveryRefusalUsesUpTheConfirmation(t *testing.T) {
+	for name, set := range map[string]func(r *rig, in args){
+		"done":            func(r *rig, _ args) { r.setState(0x24) },
+		"brewing":         func(r *rig, _ args) { r.setState(0x10) },
+		"dials saved":     func(r *rig, _ args) { r.setState(0x25) },
+		"no water":        func(r *rig, _ args) { r.setState(0x0C) },
+		"off":             func(r *rig, _ args) { r.m.PowerOff(); r.clock.Advance(time.Minute) },
+		"released":        func(r *rig, _ args) { must(r.T, r.svc.Release()); synctest.Wait() },
+		"agents off":      func(r *rig, _ args) { r.allow(false) },
+		"changed":         func(_ *rig, in args) { in["revision"] = "old" },
+		"no recipe":       func(_ *rig, in args) { in["recipe_id"] = "none" },
+		"another start":   func(r *rig, _ args) { r.s.mu.Lock(); r.s.starting = true; r.s.mu.Unlock() },
+		"refused to brew": func(r *rig, _ args) { r.m.Set(func(b *fakemachine.Behavior) { b.NoWater = true }) },
+		"commit is lost":  func(r *rig, _ args) { r.m.Set(func(b *fakemachine.Behavior) { b.SwallowCommit = true }) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			kitchen(t, func(r *rig) {
+				a := r.agent("claude")
+				defer a.Close()
+				in := r.brewArgs("one")
+				set(r, in)
+				texts := a.call("start_brew", in).fails("")
+				if len(texts) < 2 || !strings.HasSuffix(texts[1], usedUp) {
+					t.Errorf("texts = %q", texts)
+				}
+				if r.m.Starts() != 0 {
+					t.Errorf("%d brews", r.m.Starts())
+				}
+			})
+		})
+	}
+	kitchen(t, func(r *rig) {
+		a := r.stranger("claude")
+		defer a.Close()
+		if texts := a.call("start_brew", r.brewArgs("one")).fails(""); !strings.HasSuffix(texts[1], usedUp) {
+			t.Errorf("texts = %q", texts)
+		}
+	})
+}
+
+// After the service starts nobody knows what was asked for before.
+func TestLookBeforeTheFirstStart(t *testing.T) {
+	kitchen(t, func(r *rig) {
+		a := r.stranger("claude")
+		defer a.Close()
+		r.silent(func() { r.wantIn(a.call("start_brew", r.brewArgs("one")).fails("")[1], "machine_status") })
+		a.status()
+		a.call("start_brew", r.brewArgs("one")).ok(nil)
+		r.wantBrews(1)
+	})
+}
+
+// Whoever loses the link in a brew is told first that it may be going on.
+func TestStatusAfterALostLink(t *testing.T) {
+	kitchen(t, func(r *rig) {
+		a := r.agent("claude")
+		defer a.Close()
+		a.call("start_brew", r.brewArgs("one")).ok(nil)
+		r.m.PowerOff()
+		for _, after := range []time.Duration{0, time.Minute} {
+			r.clock.Advance(after)
+			st := a.status()
+			if !strings.HasPrefix(st.Message, "The link to the machine was lost during a brew") || st.CanStartBrew {
+				t.Errorf("%s: %q", st.Link, st.Message)
+			}
+		}
+	})
+}
+
+func TestLooksAreBounded(t *testing.T) {
+	s := &server{looked: map[string]bool{}}
+	for i := range 3 * maxLooks {
+		s.look(caller{key: string(rune('a' + i))})
+	}
+	if len(s.looked) != maxLooks || !s.looked[string(rune('a'+3*maxLooks-1))] {
+		t.Errorf("%d looks", len(s.looked))
+	}
 }

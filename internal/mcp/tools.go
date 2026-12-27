@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -25,9 +26,10 @@ var (
 
 func (s *server) addTools() {
 	add(s, "machine_status", "Machine status", reads, s.machineStatus,
-		`Says what the coffee machine is doing, and whether a brew can start now. Read "message" first: it is one sentence that says so and, if not, why.
+		`Says what the coffee machine is doing, and whether a brew can start now. Read "message" first: it says so in words and, if not, why. If a brew may be going on out of reach, it begins with that: tell the person at once.
 "machine_state" is "unknown" if nobody knows, and "state_inferred" means that the machine hasn't said it itself. "recipe_may_be_loaded" means that a recipe sent earlier may still be in the machine and could start: cancel_brew clears it. "last_activity" is what this service is doing or did last; what somebody does at the machine is not in it.
-It can't tell whether there is a cup, water or beans: ask the person.
+It can't tell whether there is an empty cup, water or beans: ask the person.
+start_brew is refused until you have called this, and again after every brew that an agent started.
 Two things only the owner can change, on the page: whether agents may start a brew, and taking the machine back while it is released to the xBloom app.`)
 
 	add(s, "list_recipes", "List recipes", reads, s.listRecipes,
@@ -57,8 +59,8 @@ Give recipe ids. The machine takes only all three at once: a dial you leave out 
 
 	add(s, "start_brew", "Start a brew", replaces, s.startBrew,
 		`Pours near-boiling water. Ask the person to confirm a cup is under the dripper and water is in the tank, in this conversation, before calling. Set person_confirmed_cup_and_water only if they said so.
-A confirmation holds for one brew: ask again before every other one, also after a failure. "revision" is the one get_recipe or list_recipes returned for the recipe the person agreed to: if it has changed since, nothing is brewed; get it again and ask again.
-This takes up to 40 seconds to return, and the brew goes on if you don't wait. A time-out, a lost connection or an error doesn't mean that nothing was brewed: don't call again, check machine_status and tell the person. After every brew you started, machine_status has to be called before the next.
+A confirmation holds for one call: before every other one, also after a refusal or a failure, ask again whether an empty cup is under the dripper and water is in the tank. "revision" is the one get_recipe or list_recipes returned for the recipe the person agreed to: if it has changed since, nothing is brewed; get it again and ask again.
+This takes up to 40 seconds to return, and the brew goes on if you don't wait. A time-out, a lost connection or an error doesn't mean that nothing was brewed: don't call again, check machine_status and tell the person. machine_status has to be called before your first brew, and again after every brew that an agent started.
 cancel_brew stops it at any time, also while this is still running. The owner can switch off brewing from agents.`)
 
 	add(s, "cancel_brew", "Cancel the brew", stops, s.cancelBrew,
@@ -67,11 +69,11 @@ cancel_brew stops it at any time, also while this is still running. The owner ca
 
 // add adds a tool whose errors are results that an agent can read: the sentence,
 // what to do about it, and details as JSON, each a text of its own.
-func add[In, Out any](s *server, name, title string, hints sdk.ToolAnnotations, call func(context.Context, string, In) (Out, error), description string) {
+func add[In, Out any](s *server, name, title string, hints sdk.ToolAnnotations, call func(context.Context, caller, In) (Out, error), description string) {
 	hints.Title = title
 	tool := &sdk.Tool{Name: name, Title: title, Description: description, Annotations: &hints}
 	sdk.AddTool(s.mcp, tool, func(ctx context.Context, req *sdk.CallToolRequest, in In) (*sdk.CallToolResult, Out, error) {
-		out, err := call(ctx, author(req), in)
+		out, err := call(ctx, callerOf(req), in)
 		if err == nil {
 			return nil, out, nil
 		}
@@ -184,7 +186,7 @@ type listOut struct {
 	Recipes []summaryJSON `json:"recipes"`
 }
 
-func (s *server) listRecipes(context.Context, string, nothing) (listOut, error) {
+func (s *server) listRecipes(context.Context, caller, nothing) (listOut, error) {
 	all, err := s.lib.List()
 	out := listOut{[]summaryJSON{}}
 	for _, e := range all {
@@ -202,7 +204,7 @@ type idIn struct {
 	ID string `json:"id" jsonschema:"from list_recipes"`
 }
 
-func (s *server) getRecipe(_ context.Context, _ string, in idIn) (entryJSON, error) {
+func (s *server) getRecipe(_ context.Context, _ caller, in idIn) (entryJSON, error) {
 	e, err := s.lib.Get(in.ID)
 	return entry(e), err
 }
@@ -213,7 +215,7 @@ type saveIn struct {
 	Recipe   recipeJSON `json:"recipe"`
 }
 
-func (s *server) saveRecipe(_ context.Context, agent string, in saveIn) (entryJSON, error) {
+func (s *server) saveRecipe(_ context.Context, who caller, in saveIn) (entryJSON, error) {
 	switch {
 	case in.ID != "" && in.Revision == "":
 		return entryJSON{}, refusal{text: "Nothing was saved: to replace a recipe, give its revision too.", hint: "get_recipe returns it."}
@@ -225,7 +227,7 @@ func (s *server) saveRecipe(_ context.Context, agent string, in saveIn) (entryJS
 		return entryJSON{}, invalid(wrong)
 	}
 	r.ID = in.ID
-	e, err := s.lib.SaveIf(r, in.Revision, agent)
+	e, err := s.lib.SaveIf(r, in.Revision, who.name)
 	if refused := (*recipe.InvalidError)(nil); errors.As(err, &refused) {
 		return entryJSON{}, invalid(refused.Problems)
 	}
@@ -257,8 +259,8 @@ type deleteIn struct {
 	Revision string `json:"revision" jsonschema:"from get_recipe or list_recipes"`
 }
 
-func (s *server) deleteRecipe(_ context.Context, agent string, in deleteIn) (message, error) {
-	err := s.lib.DeleteIf(in.ID, in.Revision, agent)
+func (s *server) deleteRecipe(_ context.Context, who caller, in deleteIn) (message, error) {
+	err := s.lib.DeleteIf(in.ID, in.Revision, who.name)
 	return message{"Deleted. The owner can get it back on the page."}, changed(err, "deleted")
 }
 
@@ -272,7 +274,7 @@ type importOut struct {
 	Problems []problem   `json:"problems" jsonschema:"what has to be corrected before it can be saved"`
 }
 
-func (s *server) importShareLink(ctx context.Context, _ string, in importIn) (importOut, error) {
+func (s *server) importShareLink(ctx context.Context, _ caller, in importIn) (importOut, error) {
 	r, err := share.Fetch(ctx, in.URL, s.client)
 	if err != nil {
 		return importOut{}, refusal{text: err.Error()} // all of them are written for people
@@ -286,8 +288,8 @@ type presetsIn struct {
 	C string `json:"c,omitempty" jsonschema:"id of the recipe for dial C; empty keeps what is there"`
 }
 
-func (s *server) setDialPresets(ctx context.Context, agent string, in presetsIn) (dialOut, error) {
-	if err := s.svc.PutOnDial(ctx, [3]string{in.A, in.B, in.C}, agent); err != nil {
+func (s *server) setDialPresets(ctx context.Context, who caller, in presetsIn) (dialOut, error) {
+	if err := s.svc.PutOnDial(ctx, [3]string{in.A, in.B, in.C}, who.name); err != nil {
 		return dialOut{}, err
 	}
 	return s.dial(), nil
@@ -296,59 +298,81 @@ func (s *server) setDialPresets(ctx context.Context, agent string, in presetsIn)
 type brewIn struct {
 	RecipeID  string `json:"recipe_id"`
 	Revision  string `json:"revision" jsonschema:"of the recipe the person agreed to, from get_recipe or list_recipes"`
-	Confirmed bool   `json:"person_confirmed_cup_and_water" jsonschema:"true only if the person said, in this conversation and for this brew, that a cup is under the dripper and water is in the tank"`
+	Confirmed bool   `json:"person_confirmed_cup_and_water" jsonschema:"true only if the person said, in this conversation and for this brew, that an empty cup is under the dripper and water is in the tank"`
 }
 
-const askAgain = "Get the recipe again with get_recipe, tell the person what it is now, and ask them again."
+const (
+	onlyTheOwner = "Only the owner can switch it on, on the page."
+	getItAgain   = "Get the recipe again with get_recipe, and tell the person what it is now."
+	// usedUp ends every refusal. "Lift the cup first" alone would have an agent
+	// call again with nothing under the dripper.
+	usedUp = "That confirmation is used up. Before you call start_brew again, ask the person again whether an empty cup is under the dripper and water is in the tank."
+)
 
-// startBrew makes one attempt, whatever comes of it.
-func (s *server) startBrew(ctx context.Context, agent string, in brewIn) (message, error) {
+func (s *server) startBrew(ctx context.Context, who caller, in brewIn) (message, error) {
 	if !in.Confirmed {
-		return message{}, refusal{text: core.ErrNotConfirmed.Message, hint: "Nothing was sent. You can't check this yourself: ask the person, and only if they say yes, call this again."}
+		return message{}, refusal{text: core.ErrNotConfirmed.Message, hint: "Nothing was sent. You can't check this yourself: ask the person whether an empty cup is under the dripper and water is in the tank, and only if they say yes, call this again."}
 	}
-	if err := s.beginStart(agent); err != nil {
-		return message{}, err
+	if err := s.tryBrew(ctx, who, in); err != nil {
+		slog.Info("a brew from an agent did not start", "reason", err)
+		r := s.explain("start_brew", err)
+		r.hint = strings.TrimSpace(r.hint + " " + usedUp)
+		return message{}, r
+	}
+	return message{"The machine says that it is brewing. cancel_brew stops it. The confirmation is used up."}, nil
+}
+
+// tryBrew makes one attempt, whatever comes of it.
+func (s *server) tryBrew(ctx context.Context, who caller, in brewIn) error {
+	ctx, err := s.beginStart(ctx, who)
+	if err != nil {
+		return err
 	}
 	begun := false
-	defer func() { s.endStart(agent, begun) }()
+	defer func() { s.endStart(begun) }()
 
+	s.hold("reading")
 	// The token holds for the recipe as it is now. Compared after that, the
 	// revision is of the same content or an older one, never of a newer.
 	token, err := s.svc.BrewToken(in.RecipeID)
 	if err != nil {
-		return message{}, err
+		return err
 	}
 	e, err := s.lib.Get(in.RecipeID)
 	if err != nil {
-		return message{}, err
+		return err
 	}
 	if e.Revision != in.Revision {
-		return message{}, refusal{text: core.ErrRecipeChanged.Message, hint: askAgain}
+		return refusal{text: core.ErrRecipeChanged.Message, hint: getItAgain}
 	}
+	s.hold("read")
 
-	before, _ := s.svc.Activity()
-	err = s.svc.Brew(ctx, in.RecipeID, token, in.Confirmed, agent)
-	after, _ := s.svc.Activity()
-	begun = err == nil || after.Kind == core.KindBrew && after.Author == agent && !after.Started.Equal(before.Started)
-	if err == nil {
-		return message{"The machine says that it is brewing. cancel_brew stops it. The confirmation is used up."}, nil
+	if errors.Is(context.Cause(ctx), core.ErrCancelled) {
+		return core.ErrCancelled
 	}
-	slog.Info("a brew from an agent did not start", "reason", err)
+	// A cancel from here on is seen by Brew: it looks at ctx after the point from
+	// which core.Service.Cancel reaches it, and before it sends anything.
+	before, _ := s.svc.Activity()
+	err = s.svc.Brew(ctx, in.RecipeID, token, in.Confirmed, who.name)
+	after, _ := s.svc.Activity()
+	begun = err == nil || after.Kind == core.KindBrew && after.Author == who.name && !after.Started.Equal(before.Started)
+	if err == nil {
+		return nil
+	}
 	r := s.explain("start_brew", err)
 	switch {
 	case errors.Is(err, core.ErrAgentStartOff):
 		r.hint = onlyTheOwner
 	case errors.Is(err, core.ErrRecipeChanged):
-		r.hint = askAgain
+		r.hint = getItAgain
 	case begun:
-		r.hint = "This was not tried again. Don't call start_brew again by yourself: tell the person, and check machine_status."
+		r.hint = "This was not tried again: tell the person, and check machine_status."
 	}
-	return message{}, r
+	return r
 }
 
-const onlyTheOwner = "Only the owner can switch it on, on the page."
-
-func (s *server) cancelBrew(ctx context.Context, _ string, _ nothing) (message, error) {
+func (s *server) cancelBrew(ctx context.Context, _ caller, _ nothing) (message, error) {
+	defer s.beginCancel()()
 	if err := s.svc.Cancel(ctx); err != nil {
 		slog.Warn("a cancel from an agent was not confirmed", "reason", err)
 		return message{}, err

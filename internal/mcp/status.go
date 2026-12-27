@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/venti-josh/xbloom-pollinator/internal/core"
@@ -10,8 +11,8 @@ import (
 )
 
 type statusOut struct {
-	Message      string `json:"message" jsonschema:"whether a brew can start now and, if not, why"`
-	CanStartBrew bool   `json:"can_start_brew" jsonschema:"by an agent, once the person has confirmed the cup and the water"`
+	Message      string `json:"message" jsonschema:"a brew that may be going on out of reach, then whether a brew can start now and, if not, why"`
+	CanStartBrew bool   `json:"can_start_brew" jsonschema:"by an agent, once the person has confirmed an empty cup and the water"`
 
 	Link          string `json:"link" jsonschema:"of the Bluetooth link to the machine: connecting, connected, off, released or releasing"`
 	MachineState  string `json:"machine_state"`
@@ -53,9 +54,9 @@ type look struct {
 	released bool
 }
 
-func (s *server) machineStatus(_ context.Context, agent string, _ nothing) (statusOut, error) {
+func (s *server) machineStatus(_ context.Context, who caller, _ nothing) (statusOut, error) {
 	// Before anything is read: what ends after this has not been seen.
-	x := look{starting: s.looks(agent)}
+	x := look{starting: s.look(who)}
 	x.activity, _ = s.svc.Activity()
 	x.loaded = s.svc.MayBeLoaded() // after the activity, as the core says
 	x.link = s.owner.Status()
@@ -105,35 +106,53 @@ func (x look) view() statusOut {
 	switch {
 	case why != "":
 		out.Message = "A brew can't start now. " + why
+		if x.outOfReach() {
+			out.Message = "The link to the machine was lost during a brew, which may still be running or about to start: the person has to look at the machine now. " + out.Message
+		}
 	case x.link.StateInferred:
 		out.CanStartBrew = true
-		out.Message = "A brew can probably start now, but the machine hasn't said itself that it is at rest: ask the person to look at it, and to confirm the cup and the water."
+		out.Message = "A brew can probably start now, but the machine hasn't said itself that it is at rest: ask the person to look at it, and to confirm that an empty cup is under the dripper and water is in the tank."
 	default:
 		out.CanStartBrew = true
-		out.Message = "A brew can start now, once the person has confirmed the cup and the water."
+		out.Message = "A brew can start now, once the person has confirmed that an empty cup is under the dripper and water is in the tank."
 	}
 	return out
 }
 
+// outOfReach reports whether the link went in a brew, or with a recipe loaded,
+// and has not come back, so that the machine may be pouring unseen.
+func (x look) outOfReach() bool {
+	lost := x.activity.Kind == core.KindBrew && x.activity.Outcome == core.LinkLost
+	return x.link.Link != link.Connected && (lost || x.loaded || x.link.Note == link.NoteBrew)
+}
+
 // whyNot says why an agent can't start a brew, or "". The core decides when one
-// is started; this foretells what it will say.
+// is started; this foretells what it will say. What the machine is doing comes
+// before the owner's setting.
 func (x look) whyNot() string {
+	why := x.inTheWay()
+	if !x.allowed {
+		why = strings.TrimSpace(why + " Starting a brew from an agent is switched off. " + onlyTheOwner)
+	}
+	return why
+}
+
+// inTheWay is whyNot for what the machine is doing.
+func (x look) inTheWay() string {
 	a := x.activity
 	running := a.Kind != "" && a.Outcome == core.Running
 	switch {
 	case x.released || x.link.Link == link.Releasing:
 		return "The machine is released to the xBloom app. Only the owner can take it back, on the page; there is no tool for that."
-	case !x.allowed:
-		return "Starting a brew from an agent is switched off. " + onlyTheOwner
 	case running && a.Kind == core.KindDial:
-		return "Recipes are being written to the dials. Try again in a few seconds."
+		return "Recipes are being written to the dials. Look again in a few seconds."
 	}
 	switch x.link.Link {
 	case link.Connected:
 	case link.Connecting:
-		return "Not connected to the machine yet. Try again in a few seconds."
+		return "Not connected to the machine yet. Look again in a few seconds."
 	case link.Released:
-		return "The machine is being taken back from the xBloom app. Try again in a few seconds."
+		return "The machine is being taken back from the xBloom app. Look again in a few seconds."
 	default:
 		return "The machine is off or asleep, or out of reach."
 	}
@@ -143,7 +162,7 @@ func (x look) whyNot() string {
 	case protocol.Paused:
 		return "The machine has paused in a brew."
 	case protocol.Done:
-		return "The coffee is ready. The cup has to be lifted first."
+		return "The coffee is ready. The person has to lift the cup and put an empty cup in its place; ask the person again about the cup and the water before you call start_brew."
 	case protocol.AwaitingConfirm:
 		return "The machine is about to brew."
 	case protocol.Error:
@@ -155,7 +174,9 @@ func (x look) whyNot() string {
 		}
 		return "The machine reports a problem. The person has to look at its screen."
 	}
-	if x.starting || running && x.loaded {
+	// Right after it has begun, a brew has neither loaded anything nor a detail. One
+	// in doubt has a detail.
+	if x.starting || running && (x.loaded || a.Detail == "") {
 		return "A brew is being started."
 	}
 	switch x.link.Machine.State {
@@ -167,7 +188,7 @@ func (x look) whyNot() string {
 	case protocol.SavingPresets:
 		return "The machine is saving the dials. If it shows RETRY, turning it off and on can help."
 	case protocol.PresetsSaved:
-		return "The machine has just saved the dials. Try again in a few seconds."
+		return "The machine has just saved the dials. Look again in a few seconds."
 	default:
 		return "The machine hasn't said what it is doing. The person has to look at it."
 	}
@@ -203,7 +224,7 @@ type slotJSON struct {
 	Library  string      `json:"library,omitempty" jsonschema:"the saved recipe compared with this: same, edited, deleted or unreadable"`
 }
 
-func (s *server) getDial(context.Context, string, nothing) (dialOut, error) { return s.dial(), nil }
+func (s *server) getDial(context.Context, caller, nothing) (dialOut, error) { return s.dial(), nil }
 
 func (s *server) dial() dialOut {
 	d := s.svc.Dial()
