@@ -1,4 +1,4 @@
-# xBloom Pi: design
+# xBloom Pollinator: design
 
 2026-12-26. Status: approved by the owner.
 
