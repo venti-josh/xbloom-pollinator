@@ -14,7 +14,8 @@ import (
 // that it is brewing, and only then. confirmed is a person's word that the cup
 // and the water are in place, and token comes from BrewToken. A refusal uses the
 // token up, except ErrNotConfirmed and, as a rule, those that say that the
-// machine may still be brewing or have a recipe loaded.
+// machine may still be brewing or have a recipe loaded. A Cancel since the token
+// was asked for makes it ErrCancelled, and nothing is sent.
 //
 // Until the first frame is sent, the end of ctx ends the call. After that the
 // brew no longer depends on the caller: a closed browser tab must not leave the
@@ -33,7 +34,8 @@ func (s *Service) Brew(ctx context.Context, recipeID, token string, confirmed bo
 	if err := s.mayStart(author); err != nil {
 		return err
 	}
-	o, err := s.begin(KindBrew)
+	s.at("token used")
+	o, err := s.beginBrew(seen)
 	if err != nil {
 		return err
 	}
@@ -279,7 +281,9 @@ func (b *brew) lost(err error) error {
 
 // Cancel stops whatever the machine is brewing or has loaded, also when someone
 // started it at the machine. It interrupts a running Brew, after which that
-// sends nothing more. It returns nil once the machine is known not to be loaded,
+// sends nothing more. It also voids every token there is, and those that are
+// being made, whatever becomes of it: a brew that was asked for before it cannot
+// start after it. It returns nil once the machine is known not to be loaded,
 // counting down or brewing. A machine that then still reports a problem may go on
 // once it has water or beans, so that is ErrCancelUnconfirmed too.
 //
@@ -290,6 +294,7 @@ func (b *brew) lost(err error) error {
 // PutOnDial too.
 func (s *Service) Cancel(_ context.Context) error {
 	s.mu.Lock()
+	s.cancels++
 	switch {
 	case s.closed:
 		s.mu.Unlock()
@@ -369,6 +374,12 @@ func (s *Service) halt() error {
 	}
 	if err != nil {
 		return err
+	}
+	if !quick {
+		// The Send ends with the rest, before what follows in the same burst has
+		// been taken in.
+		settled := s.clock.NewTimer(settleWait)
+		<-settled.C()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -30,6 +30,7 @@ const (
 	commitWait = 8 * time.Second  // for a sign of the brew after commit
 	startWait  = 10 * time.Second // the same after start
 	cancelWait = 5 * time.Second
+	settleWait = 200 * time.Millisecond // for an Armed right behind a rest
 	modeWait   = 5 * time.Second
 	saveWait   = 10 * time.Second // for the presets to be stored
 	loadWait   = 3 * time.Second  // for a Loading that follows a session start to end
@@ -58,10 +59,13 @@ type Service struct {
 	stopRelease context.CancelFunc // ends the goroutine of a release; under disk
 	afterRename func() error       // for tests: just before the directory is synced
 
+	seam func(where string) // for tests: called at places where a Cancel can come in, or nil
+
 	mu         sync.Mutex
 	closed     bool
 	op         *operation // the one that is running, or nil
 	cancelling int        // calls to Cancel that are running
+	cancels    uint64     // calls to Cancel so far; see token
 	activity   *activity  // the running one, or the last
 	tokens     map[string]token
 	order      []string // tokens by age, used ones included
@@ -119,6 +123,10 @@ const kindRelease Kind = "release"
 func (s *Service) begin(kind Kind) (*operation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.beginLocked(kind)
+}
+
+func (s *Service) beginLocked(kind Kind) (*operation, error) {
 	switch {
 	case s.closed:
 		return nil, ErrClosed
@@ -152,29 +160,61 @@ func (s *Service) end(o *operation) {
 	s.wg.Done()
 }
 
+func (s *Service) at(where string) {
+	if s.seam != nil {
+		s.seam(where)
+	}
+}
+
 // token is a person's consent to one brew.
 type token struct {
 	recipe  string // the ID
 	content []byte
 	until   time.Time
+	cancels uint64 // Service.cancels when it was asked for: a later Cancel voids it
+}
+
+var (
+	errCancelledSince = ErrCancelled.saying("Somebody pressed Cancel after this was confirmed. Confirm it again.")
+	errCancelledFirst = ErrCancelled.saying("Somebody pressed Cancel just now. Ask for the brew again.")
+)
+
+// beginBrew is begin for a brew with the consent t. The two are looked at
+// together: a Cancel comes before, and voids t, or after, and finds the
+// operation.
+func (s *Service) beginBrew(t token) (*operation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t.cancels != s.cancels {
+		return nil, errCancelledSince
+	}
+	return s.beginLocked(KindBrew)
 }
 
 // BrewToken returns what Brew asks for: a random text that is good for one brew
-// of this recipe, as it is now, within two minutes.
+// of this recipe, as it is now, within two minutes and until the next Cancel. It
+// fails with ErrCancelled if a Cancel comes while it reads the recipe.
 func (s *Service) BrewToken(recipeID string) (string, error) {
+	s.mu.Lock()
+	cancels := s.cancels
+	s.mu.Unlock()
 	r, err := s.recipe(recipeID)
 	if err != nil {
 		return "", err
 	}
+	s.at("read")
 	name := rand.Text()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if cancels != s.cancels {
+		return "", errCancelledFirst
+	}
 	if len(s.order) == maxTokens {
 		delete(s.tokens, s.order[0])
 		s.order = append(s.order[:0], s.order[1:]...)
 	}
 	s.order = append(s.order, name)
-	s.tokens[name] = token{r.ID, r.YAML(), s.clock.Now().Add(tokenLife)}
+	s.tokens[name] = token{r.ID, r.YAML(), s.clock.Now().Add(tokenLife), cancels}
 	return name, nil
 }
 
@@ -186,6 +226,10 @@ func (s *Service) useToken(name, recipeID string) (token, error) {
 	defer s.mu.Unlock()
 	t, ok := s.tokens[name]
 	ok = ok && t.recipe == recipeID && s.clock.Now().Before(t.until)
+	if ok && t.cancels != s.cancels {
+		delete(s.tokens, name)
+		return token{}, errCancelledSince
+	}
 	if ok && s.op == nil && s.cancelling == 0 && atRest(s.owner.Status()) == nil {
 		if err := s.inTheWay(); err != nil {
 			return token{}, err
