@@ -1,0 +1,384 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/venti-josh/xbloom-pollinator/internal/link"
+	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
+	"github.com/venti-josh/xbloom-pollinator/internal/recipe"
+)
+
+// Brew loads a recipe and starts it. It returns nil once the machine has said
+// that it is brewing, and only then. confirmed is a person's word that the cup
+// and the water are in place, and token comes from BrewToken. A refusal uses the
+// token up, except ErrNotConfirmed.
+//
+// Until the first frame is sent, the end of ctx ends the call. After that the
+// brew no longer depends on the caller: a closed browser tab must not leave the
+// machine loaded or counting down. Cancel, Close and a lost link end it.
+//
+// Nothing here is ever repeated. If it is not clear what the machine did, that
+// is what the error says.
+func (s *Service) Brew(ctx context.Context, recipeID, token string, confirmed bool, author string) error {
+	if !confirmed {
+		return ErrNotConfirmed
+	}
+	seen, err := s.useToken(token, recipeID)
+	if err != nil {
+		return err
+	}
+	if err := s.mayStart(author); err != nil {
+		return err
+	}
+	o, err := s.begin(KindBrew)
+	if err != nil {
+		return err
+	}
+	defer s.end(o)
+	st, err := s.ready(ctx, o)
+	if err != nil {
+		return err
+	}
+	r, err := s.recipe(recipeID)
+	if err != nil {
+		return ErrRecipeChanged.because(err)
+	}
+	if !seen.matches(r) {
+		return ErrRecipeChanged
+	}
+	steps, err := protocol.LoadSteps(r)
+	if err != nil {
+		return ErrNoRecipe.saying("The machine cannot take this recipe.").because(err)
+	}
+
+	b := &brew{s: s, o: o, link: st, author: author}
+	b.activity = s.startActivity(o, Activity{Kind: KindBrew, RecipeID: r.ID, RecipeName: r.Name, Author: author}, st)
+	if b.activity == nil {
+		return context.Cause(o.ctx)
+	}
+	if err := b.run(steps); err != nil {
+		return b.fail(err)
+	}
+	s.watch(b.activity, r)
+	return nil
+}
+
+type brew struct {
+	s         *Service
+	o         *operation
+	link      link.Status // when it began
+	author    string
+	activity  *activity
+	committed bool // commit was handed to the link
+	refused   bool // the machine reported Error
+}
+
+// run returns nil when the machine has reported that it is brewing.
+func (b *brew) run(steps []protocol.Step) error {
+	// In two parts: a machine that was armed before says so again in answer to
+	// the first frames, and Armed must mean this recipe.
+	last := len(steps) - 1
+	if err := b.send(b.o.ctx, steps[:last], nil, 0); err != nil {
+		return err
+	}
+	b.arming(true)
+	var load sighting
+	err := b.send(b.o.ctx, steps[last:], func(e protocol.Event) bool {
+		load.see(e)
+		return load.last == protocol.Armed || load.failure != 0
+	}, protocol.ArmTimeout)
+	if err != nil || load.last != protocol.Armed {
+		return b.refusal(load, err)
+	}
+	b.arming(false)
+
+	// What was seen by this brew's own Sends is what allows commit and start.
+	// The status can only forbid them, for something that came in between.
+	switch st := b.s.owner.Status().Machine; st.State {
+	case protocol.Brewing:
+		return nil // someone pressed the button on the machine
+	case protocol.Armed, protocol.Loading, protocol.Unknown: // Loading can arrive after Armed
+	case protocol.Error:
+		return b.refusal(sighting{failure: st.ErrorCode}, nil)
+	default:
+		return ErrNotAcknowledged.saying("The machine was used by hand while the recipe was loading.")
+	}
+	if err := b.s.mayStart(b.author); err != nil {
+		return err
+	}
+
+	b.committed = true
+	commit, err := b.press(protocol.Commit(), commitWait)
+	if commit.brewing {
+		return nil
+	}
+	if !errors.Is(err, link.ErrTimeout) {
+		return b.refusal(commit, err)
+	}
+
+	// The machine did not begin by itself. Start is right only for one that is
+	// counting down: sent into a running brew it aborts it.
+	//
+	// Two notifications can arrive swapped on Linux. Commit gives
+	// AwaitingConfirm and then, often at once, what became of it:
+	//   - Brewing, AwaitingConfirm: Brewing has ended the wait above, whatever
+	//     follows, so there is no start.
+	//   - Error, AwaitingConfirm: the same.
+	//   - at rest or Done, AwaitingConfirm: the countdown may be over or still
+	//     on. The last state alone would allow start; over counts here, so there
+	//     is none, and the machine is cancelled.
+	// So a swap can cost a brew, which is then reported, and never sends start
+	// where the right order would not have.
+	if commit.last != protocol.AwaitingConfirm || commit.over {
+		return ErrNotAcknowledged
+	}
+	switch b.s.owner.Status().Machine.State {
+	case protocol.AwaitingConfirm:
+	case protocol.Brewing:
+		return nil // it began at the last moment
+	default:
+		return ErrNotAcknowledged
+	}
+	start, err := b.press(protocol.Start(), startWait)
+	if start.brewing {
+		return nil
+	}
+	return b.refusal(start, err)
+}
+
+// sighting is what one Send saw of the machine's state.
+type sighting struct {
+	last    protocol.State
+	brewing bool
+	over    bool // at rest or done: nothing is counting down
+	failure int  // the code of an Error state
+}
+
+func (g *sighting) see(e protocol.Event) {
+	if e.Kind != protocol.KindState {
+		return
+	}
+	g.last = e.State
+	switch e.State {
+	case protocol.Brewing:
+		g.brewing = true
+	case protocol.Error:
+		g.failure = e.ErrorCode
+	case protocol.Idle, protocol.AutoSelector, protocol.Done:
+		g.over = true
+	}
+}
+
+// press sends commit or start and watches what comes of it. Each has one call,
+// outside any loop. If the machine brews or refuses before the frame is out, the
+// frame is held back: ending the context does that, as nothing is written for a
+// call whose context has ended. So the sighting counts, before the error.
+func (b *brew) press(frame []byte, wait time.Duration) (sighting, error) {
+	ctx, cancel := context.WithCancel(b.o.ctx)
+	defer cancel()
+	var g sighting
+	err := b.send(ctx, oneStep(frame), func(e protocol.Event) bool {
+		g.see(e)
+		if g.brewing || g.failure != 0 {
+			cancel()
+			return true
+		}
+		return false
+	}, wait)
+	return g, err
+}
+
+// send is the owner's Send, on the connection the brew began on and no other.
+func (b *brew) send(ctx context.Context, steps []protocol.Step, wait func(protocol.Event) bool, timeout time.Duration) error {
+	if !b.s.sameLink(b.link) {
+		return link.ErrLinkLost
+	}
+	_, err := b.s.owner.Send(ctx, steps, wait, timeout)
+	return err
+}
+
+func (b *brew) arming(on bool) {
+	b.s.mu.Lock()
+	defer b.s.mu.Unlock()
+	b.o.arming = on
+}
+
+// refusal says why there is no brew after a Send, and is never nil.
+func (b *brew) refusal(g sighting, err error) error {
+	switch {
+	case g.failure != 0:
+		b.refused = true
+		return ErrRefused.saying(complaint(g.failure))
+	case err != nil:
+		return err
+	}
+	return ErrNotAcknowledged
+}
+
+// fail ends a brew that was not seen to run: it makes sure the machine is not
+// left loaded or counting down, and says what happened.
+func (b *brew) fail(err error) error {
+	why := context.Cause(b.o.ctx)
+	if linkGone(err) {
+		return b.lost(err)
+	}
+	if errors.Is(why, ErrCancelled) {
+		return ErrCancelled // Cancel tells the machine, and ends the activity
+	}
+
+	var known *Error
+	switch {
+	case why != nil:
+		known = ErrClosed.saying("The service is shutting down, so the brew was stopped.").because(err)
+	case errors.As(err, &known):
+	case b.committed:
+		known = ErrNotAcknowledged.because(err)
+	default:
+		known = ErrNotAcknowledged.saying("The machine did not take the recipe.").because(err)
+	}
+	outcome := Refused
+	if b.committed && !b.refused || why != nil {
+		outcome = Unknown
+	}
+	b.s.mu.Lock()
+	quick := !b.o.arming
+	b.s.mu.Unlock()
+	stopped := link.ErrLinkLost
+	if b.s.sameLink(b.link) {
+		stopped = b.s.halt(quick)
+	}
+	switch {
+	case stopped == nil:
+	case linkGone(stopped) && b.committed && !b.refused:
+		return b.lost(stopped)
+	default:
+		known = known.saying(sentences(known.Message, "The machine did not confirm the cancel, so check that it is not loaded or counting down."))
+	}
+	b.s.finish(b.activity, outcome, known.Message)
+	return known
+}
+
+// lost ends a brew whose link has gone. Nothing can be sent, and nothing is when
+// the link is back.
+func (b *brew) lost(err error) error {
+	e := ErrLinkLost
+	if b.committed {
+		e = ErrMayBeBrewing
+	}
+	b.s.finish(b.activity, LinkLost, e.Message)
+	return e.because(err)
+}
+
+// Cancel stops whatever the machine is brewing or has loaded, also when someone
+// started it at the machine. It interrupts a running Brew, after which that
+// sends nothing more. It returns nil once the machine is known not to be loaded,
+// counting down or brewing.
+//
+// It takes up to about ten seconds with a machine that does not answer. It does
+// not stop because ctx ends: whoever asked for it still wants it. While
+// presets are being written it returns ErrBusy, because half a set hangs the
+// machine.
+func (s *Service) Cancel(_ context.Context) error {
+	s.mu.Lock()
+	quick := true
+	switch {
+	case s.closed:
+		s.mu.Unlock()
+		return ErrClosed
+	case s.op != nil && s.op.kind == KindDial:
+		s.mu.Unlock()
+		return ErrBusy.saying("Recipes are being written to the dial, so nothing is brewing. Try again in a few seconds.")
+	case s.op != nil && s.op.kind == KindBrew:
+		quick = !s.op.arming
+		s.op.cancel(ErrCancelled)
+	}
+	a := s.activity
+	if a != nil && a.Outcome == Running {
+		a.cancelling = true
+	} else {
+		a = nil
+	}
+	s.cancelling++
+	s.wg.Add(1)
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.cancelling--
+		s.mu.Unlock()
+		s.wg.Done()
+	}()
+
+	err := s.halt(quick)
+	if errors.Is(err, link.ErrTimeout) {
+		// A cancel that comes while the machine is arming does nothing, and it
+		// arms afterwards. Unlike start, a cancel can be repeated.
+		err = s.halt(quick)
+	}
+	if a != nil {
+		s.cancelled(a, err)
+	}
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, link.ErrNotConnected):
+		return ErrMachineOff.saying("Not connected to the machine. If it is brewing, stop it at the machine.").because(err)
+	}
+	return ErrCancelUnconfirmed.because(err)
+}
+
+var cancelCode = commandCode(protocol.Cancel())
+
+// halt sends cancel once and returns nil if the machine is then known to be
+// neither loaded, nor counting down, nor brewing. A machine with nothing to
+// cancel acknowledges and reports no state. If quick, that is believed at once.
+// Otherwise the machine may still be about to arm, so only a state it reports
+// after the acknowledgement is, or one that still holds after the wait.
+func (s *Service) halt(quick bool) error {
+	var acknowledged, reported bool
+	atRest := func() bool { return harmless(s.owner.Status().Machine.State) }
+	_, err := s.owner.Send(context.Background(), oneStep(protocol.Cancel()), func(e protocol.Event) bool {
+		switch {
+		case e.Kind == protocol.KindState:
+			reported = true
+			return harmless(e.State) && (quick || acknowledged)
+		case e.Kind == protocol.KindAck && e.Cmd == cancelCode:
+			acknowledged = true
+			return quick && atRest()
+		}
+		return false
+	}, cancelWait)
+	if errors.Is(err, link.ErrTimeout) && (acknowledged || reported) && atRest() {
+		return nil
+	}
+	return err
+}
+
+// harmless reports whether a state is known to have no brew loaded or running.
+func harmless(s protocol.State) bool {
+	switch s {
+	case protocol.Idle, protocol.AutoSelector, protocol.Done, protocol.Error, protocol.SavingPresets, protocol.PresetsSaved:
+		return true
+	}
+	return false
+}
+
+// watch follows a brew that is running, until its outcome is known.
+func (s *Service) watch(a *activity, r recipe.Recipe) {
+	s.mu.Lock()
+	a.brewing, a.shortest = true, shortest(r)
+	s.mu.Unlock()
+	s.wg.Add(1) // the operation is still counted, so Close is waiting
+	go s.follow(a)
+}
+
+// dangerous reports whether the machine is brewing or counting down to it, and
+// Cancel must be able to reach it.
+func dangerous(s protocol.State) bool {
+	switch s {
+	case protocol.AwaitingConfirm, protocol.Brewing, protocol.Paused:
+		return true
+	}
+	return false
+}
