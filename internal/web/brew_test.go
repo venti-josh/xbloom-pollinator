@@ -220,6 +220,22 @@ func TestBrewThatWentWrong(t *testing.T) {
 			r.wantNoWords(r.get("/"), text, "Cancel")
 		})
 	})
+	t.Run("a brew at the machine", func(t *testing.T) {
+		site(t, func(r *rig) {
+			brew := r.begin(request("POST", "/brew", r.consent("one")))
+			r.clock.Advance(time.Second)
+			r.setState(0x22)
+			to := r.wait(brew)
+			const text = "Somebody started a brew at the machine, so this one was not started."
+			for _, page := range []string{r.get(to), r.get("/")} {
+				r.wantWords(page, text, "Brewing", "Cancel")
+				if n := strings.Count(words(page), text); n != 1 {
+					r.Errorf("it says so %d times: %s", n, words(page))
+				}
+			}
+			r.wantBrews(0)
+		})
+	})
 	t.Run("no answer", func(t *testing.T) {
 		site(t, func(r *rig) {
 			r.m.Set(func(b *fakemachine.Behavior) { b.SwallowCommit = true })

@@ -76,6 +76,7 @@ type brew struct {
 	link      link.Status // when it began
 	author    string
 	activity  *activity
+	loads     bool // the recipe is about to go out, or has
 	committed bool // commit was handed to the link
 	refused   bool // the machine reported Error
 }
@@ -88,6 +89,12 @@ func (b *brew) run(steps []protocol.Step) error {
 	if err := b.send(b.o.ctx, steps[:last], nil, 0); err != nil {
 		return err
 	}
+	// The first frames take about three seconds, and someone may have used the
+	// machine meanwhile.
+	if b.byHand() {
+		return ErrStartedAtMachine
+	}
+	b.loads = true
 	b.s.sendsRecipe(b.o)
 	var load sighting
 	err := b.send(b.o.ctx, steps[last:], func(e protocol.Event) bool {
@@ -156,6 +163,12 @@ func (b *brew) run(steps []protocol.Step) error {
 		return nil
 	}
 	return b.refusal(start, err)
+}
+
+// byHand reports whether the machine brews, or is about to, before it got this
+// brew's recipe: someone at the machine began that.
+func (b *brew) byHand() bool {
+	return !b.loads && dangerous(b.s.owner.Status().Machine.State)
 }
 
 // sighting is what one Send saw of the machine's state.
@@ -237,6 +250,11 @@ func (b *brew) fail(err error) error {
 	}
 	if errors.Is(why, ErrCancelled) {
 		return ErrCancelled // Cancel tells the machine, and ends the activity
+	}
+	if errors.Is(err, ErrStartedAtMachine) || b.byHand() {
+		// Nothing of ours is loaded, and a cancel would end theirs.
+		b.s.finish(b.activity, Refused, ErrStartedAtMachine.Message)
+		return ErrStartedAtMachine
 	}
 
 	var known *Error

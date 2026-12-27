@@ -41,6 +41,9 @@ var (
 	ErrNotReady = &Error{Code: "not_ready", Message: "The machine is not ready."}
 	// ErrRefused is a machine that said no: no water or no beans.
 	ErrRefused = &Error{Code: "refused", Message: "The machine refused to brew."}
+	// ErrStartedAtMachine is a brew that someone began at the machine before the
+	// recipe of ours was sent. Theirs is left alone.
+	ErrStartedAtMachine = &Error{Code: "started_at_machine", Message: "Somebody started a brew at the machine, so this one was not started."}
 	// ErrNotAcknowledged is a machine that did not do, or did not say, what it
 	// was asked.
 	ErrNotAcknowledged = &Error{Code: "not_acknowledged", Message: "The machine did not confirm that it is brewing."}

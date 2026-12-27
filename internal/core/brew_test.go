@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -421,6 +422,54 @@ func TestSomeoneAtTheMachineDuringTheLoad(t *testing.T) {
 		r.setState(0x22)                 // confirmed at the machine
 		c.want(nil)
 		r.wantSent(1, 0, 0)
+	})
+}
+
+// Someone brews at the machine while ours still has its first frames to send.
+// Theirs goes on: it gets no recipe and no cancel.
+func TestABrewBegunAtTheMachineBeforeTheRecipe(t *testing.T) {
+	const cmdDose, cmdCup = 0x1FA6, 0x1FA8
+	for _, state := range []byte{0x1E, 0x22, 0x10, 0x3B} {
+		t.Run(fmt.Sprintf("%#02x", state), func(t *testing.T) {
+			connected(t, func(r *rig) {
+				token := r.token("one")
+				brew := func() error { return r.s.Brew(context.Background(), "one", token, true, "owner") }
+				c := r.begin(brew)
+				r.clock.Advance(time.Second)
+				sent := len(r.m.Frames())
+				r.setState(state)
+				c.want(ErrStartedAtMachine)
+				r.clock.Advance(time.Minute)
+				if got := r.codes(sent); !slices.Equal(got, []uint16{cmdDose, cmdCup}) {
+					t.Fatalf("sent %#04x into a brew", got)
+				}
+				if a := r.wantOutcome(Refused); a.Detail != ErrStartedAtMachine.Message {
+					t.Errorf("detail = %q", a.Detail)
+				}
+				r.wantLoaded(false)
+				r.begin(brew).want(ErrBadToken)
+				r.setState(0x41) // theirs is over
+				r.brew("one").want(nil)
+			})
+		})
+	}
+	// The service is stopped, or the brew is cancelled, in that same moment.
+	connected(t, func(r *rig) {
+		c := r.brew("one")
+		r.clock.Advance(time.Second)
+		r.setState(0x22)
+		r.stop()
+		r.stop = func() {}
+		c.want(ErrStartedAtMachine)
+		r.wantSent(0, 0, 0)
+	})
+	connected(t, func(r *rig) {
+		c := r.brew("one")
+		r.clock.Advance(time.Second)
+		r.setState(0x22)
+		r.cancel().want(nil) // whoever asks for it means what pours
+		c.want(ErrCancelled)
+		r.wantSent(0, 0, 1)
 	})
 }
 

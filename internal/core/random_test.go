@@ -88,7 +88,11 @@ func (r *rig) useAtRandom(seed uint64) {
 			strays.Store(true)
 		case 10:
 			if !r.m.Brewing() && rnd.IntN(2) == 0 { // someone brews at the machine
-				if r.s.op == nil {
+				r.s.mu.Lock()
+				o := r.s.op
+				before := o == nil || o.kind == KindBrew && r.s.loaded == nil
+				r.s.mu.Unlock()
+				if before { // also while ours sends its first frames
 					byHand.Store(true)
 					r.setState(0x22)
 				}
