@@ -1,0 +1,230 @@
+package mcp
+
+import (
+	"context"
+	"time"
+
+	"github.com/venti-josh/xbloom-pollinator/internal/core"
+	"github.com/venti-josh/xbloom-pollinator/internal/link"
+	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
+)
+
+type statusOut struct {
+	Message      string `json:"message" jsonschema:"whether a brew can start now and, if not, why"`
+	CanStartBrew bool   `json:"can_start_brew" jsonschema:"by an agent, once the person has confirmed the cup and the water"`
+
+	Link          string `json:"link" jsonschema:"of the Bluetooth link to the machine: connecting, connected, off, released or releasing"`
+	MachineState  string `json:"machine_state"`
+	StateInferred bool   `json:"state_inferred"`
+
+	RecipeMayBeLoaded bool          `json:"recipe_may_be_loaded"`
+	LastActivity      *activityJSON `json:"last_activity,omitempty" jsonschema:"missing if there was none since the service started"`
+
+	AgentsMayStart bool   `json:"agents_may_start" jsonschema:"the owner's setting"`
+	Released       bool   `json:"released" jsonschema:"the machine is let go for the xBloom app"`
+	ReleasedUntil  string `json:"released_until,omitempty"`
+
+	Water   float64 `json:"water_g,omitempty" jsonschema:"poured so far, during a brew"`
+	Cup     float64 `json:"cup_g,omitempty" jsonschema:"in the cup so far, during a brew"`
+	Note    string  `json:"note,omitempty" jsonschema:"about the link"`
+	Problem string  `json:"problem,omitempty" jsonschema:"with the service's saved settings"`
+}
+
+type activityJSON struct {
+	Kind       string   `json:"kind" jsonschema:"brew or dial"`
+	RecipeID   string   `json:"recipe_id,omitempty"`
+	RecipeName string   `json:"recipe_name,omitempty"`
+	Dials      []string `json:"dials,omitempty" jsonschema:"names of the recipes written to A, B and C"`
+	By         string   `json:"by" jsonschema:"owner, or agent: and what the agent calls itself"`
+	Started    string   `json:"started"`
+	Ended      string   `json:"ended,omitempty"`
+	Outcome    string   `json:"outcome" jsonschema:"running, done, cancelled, link lost, refused or unknown"`
+	Detail     string   `json:"detail,omitempty"`
+}
+
+// look is what a status is made of.
+type look struct {
+	starting bool // a start_brew has not returned
+	activity core.Activity
+	loaded   bool
+	link     link.Status
+	allowed  bool
+	until    time.Time
+	released bool
+}
+
+func (s *server) machineStatus(_ context.Context, agent string, _ nothing) (statusOut, error) {
+	// Before anything is read: what ends after this has not been seen.
+	x := look{starting: s.looks(agent)}
+	x.activity, _ = s.svc.Activity()
+	x.loaded = s.svc.MayBeLoaded() // after the activity, as the core says
+	x.link = s.owner.Status()
+	x.allowed = s.svc.Settings().AgentStartEnabled
+	_, x.until, x.released = s.svc.Released()
+	out := x.view()
+	if err := s.svc.Problem(); err != nil {
+		out.Problem = err.Error()
+	}
+	return out, nil
+}
+
+var linkNames = map[link.LinkState]string{
+	link.Connecting: "connecting", link.Connected: "connected", link.MachineOff: "off", link.Released: "released", link.Releasing: "releasing",
+}
+
+var stateNames = map[protocol.State]string{
+	protocol.Unknown: "unknown", protocol.Idle: "idle", protocol.AutoSelector: "idle", protocol.Armed: "recipe loaded",
+	protocol.Brewing: "brewing", protocol.Paused: "paused", protocol.Done: "coffee ready", protocol.Error: "problem",
+	protocol.Loading: "loading a recipe", protocol.AwaitingConfirm: "about to brew", protocol.SavingPresets: "saving the dials",
+	protocol.PresetsSaved: "dials saved",
+}
+
+func (x look) view() statusOut {
+	m := x.link.Machine
+	out := statusOut{
+		Link: linkNames[x.link.Link], MachineState: stateNames[m.State], StateInferred: x.link.StateInferred,
+		RecipeMayBeLoaded: x.loaded, AgentsMayStart: x.allowed, Released: x.released, ReleasedUntil: when(x.until), Note: x.link.Note,
+	}
+	if x.link.Link != link.Connected || out.MachineState == "" {
+		out.MachineState = "unknown"
+	}
+	if m.State == protocol.Brewing || m.State == protocol.Paused || m.State == protocol.Done {
+		out.Water, out.Cup = m.WaterG, m.CoffeeG
+	}
+	if a := x.activity; a.Kind != "" {
+		j := &activityJSON{Kind: string(a.Kind), RecipeID: a.RecipeID, RecipeName: a.RecipeName, By: a.Author, Started: when(a.Started), Ended: when(a.Ended), Outcome: string(a.Outcome), Detail: a.Detail}
+		if a.Outcome == core.Running {
+			j.Outcome = "running"
+		}
+		if a.Kind == core.KindDial {
+			j.Dials = a.Slots[:]
+		}
+		out.LastActivity = j
+	}
+	why := x.whyNot()
+	switch {
+	case why != "":
+		out.Message = "A brew can't start now. " + why
+	case x.link.StateInferred:
+		out.CanStartBrew = true
+		out.Message = "A brew can probably start now, but the machine hasn't said itself that it is at rest: ask the person to look at it, and to confirm the cup and the water."
+	default:
+		out.CanStartBrew = true
+		out.Message = "A brew can start now, once the person has confirmed the cup and the water."
+	}
+	return out
+}
+
+// whyNot says why an agent can't start a brew, or "". The core decides when one
+// is started; this foretells what it will say.
+func (x look) whyNot() string {
+	a := x.activity
+	running := a.Kind != "" && a.Outcome == core.Running
+	switch {
+	case x.released || x.link.Link == link.Releasing:
+		return "The machine is released to the xBloom app. Only the owner can take it back, on the page; there is no tool for that."
+	case !x.allowed:
+		return "Starting a brew from an agent is switched off. " + onlyTheOwner
+	case running && a.Kind == core.KindDial:
+		return "Recipes are being written to the dials. Try again in a few seconds."
+	}
+	switch x.link.Link {
+	case link.Connected:
+	case link.Connecting:
+		return "Not connected to the machine yet. Try again in a few seconds."
+	case link.Released:
+		return "The machine is being taken back from the xBloom app. Try again in a few seconds."
+	default:
+		return "The machine is off or asleep, or out of reach."
+	}
+	switch m := x.link.Machine; m.State {
+	case protocol.Brewing:
+		return "The machine is brewing."
+	case protocol.Paused:
+		return "The machine has paused in a brew."
+	case protocol.Done:
+		return "The coffee is ready. The cup has to be lifted first."
+	case protocol.AwaitingConfirm:
+		return "The machine is about to brew."
+	case protocol.Error:
+		switch m.ErrorCode {
+		case 0x0C:
+			return "The machine is out of water. The person should look at its screen before refilling it: it may go on with the brew."
+		case 0x0F:
+			return "The machine is out of beans. The person should look at its screen before refilling them: it may go on with the brew."
+		}
+		return "The machine reports a problem. The person has to look at its screen."
+	}
+	if x.starting || running && x.loaded {
+		return "A brew is being started."
+	}
+	switch x.link.Machine.State {
+	case protocol.Idle, protocol.AutoSelector:
+	case protocol.Armed:
+		return "A recipe is loaded, and brews if somebody presses the button on the machine. cancel_brew clears it."
+	case protocol.Loading:
+		return "A recipe is being loaded."
+	case protocol.SavingPresets:
+		return "The machine is saving the dials. If it shows RETRY, turning it off and on can help."
+	case protocol.PresetsSaved:
+		return "The machine has just saved the dials. Try again in a few seconds."
+	default:
+		return "The machine hasn't said what it is doing. The person has to look at it."
+	}
+	switch {
+	case running:
+		return "The machine says that it rests, but too soon for a finished brew: it may still be brewing. Wait half a minute, or call cancel_brew."
+	case x.loaded:
+		return "The last recipe may still be loaded or about to start. cancel_brew clears it."
+	}
+	return ""
+}
+
+// when is a time as an agent can read it, or "".
+func when(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.Format(time.RFC3339)
+}
+
+type dialOut struct {
+	Message string     `json:"message"`
+	Stale   bool       `json:"stale" jsonschema:"the last write was not confirmed: all three have to be written again"`
+	Dials   []slotJSON `json:"dials"`
+}
+
+type slotJSON struct {
+	Dial     string      `json:"dial" jsonschema:"A, B or C"`
+	State    string      `json:"state" jsonschema:"known, unknown or stale"`
+	RecipeID string      `json:"recipe_id,omitempty"`
+	Recipe   *recipeJSON `json:"recipe,omitempty" jsonschema:"as it was written to the dial"`
+	Written  string      `json:"written,omitempty"`
+	Library  string      `json:"library,omitempty" jsonschema:"the saved recipe compared with this: same, edited, deleted or unreadable"`
+}
+
+func (s *server) getDial(context.Context, string, nothing) (dialOut, error) { return s.dial(), nil }
+
+func (s *server) dial() dialOut {
+	d := s.svc.Dial()
+	out := dialOut{Stale: d.Stale, Message: "This is what was last written to the dials from here."}
+	unknown := false
+	for i, slot := range d.Slots {
+		j := slotJSON{Dial: core.Slot(i).String(), State: "unknown"}
+		if slot.Known {
+			j = slotJSON{j.Dial, "known", slot.RecipeID, toJSON(*slot.Snapshot), when(slot.WrittenAt), string(slot.Library)}
+			if d.Stale {
+				j.State = "stale"
+			}
+		}
+		unknown = unknown || !slot.Known
+		out.Dials = append(out.Dials, j)
+	}
+	switch {
+	case d.Stale:
+		out.Message = "The last write to the dials was not confirmed: they may hold these recipes, the newer ones or neither. All three have to be written again."
+	case unknown:
+		out.Message = "What is on some of the dials is unknown. The next set_dial_presets has to name a recipe for each of those."
+	}
+	return out
+}
