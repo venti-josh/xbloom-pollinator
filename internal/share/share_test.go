@@ -437,3 +437,26 @@ func TestFetchSaysWhatItCouldNotMap(t *testing.T) {
 		}
 	}
 }
+
+// The notes apart say which pour they are about, and what stays true after the
+// values have been corrected.
+func TestFetchNotes(t *testing.T) {
+	c, _ := serve(t, reply(edited(t, func(vo map[string]any) {
+		vo["isEnableBypassWater"], vo["bypassVolume"], vo["bypassTemp"] = 1, 9, 72
+		pour(vo, 1)["temperature"] = 98
+		pour(vo, 2)["isEnableVibrationBefore"] = 1
+		pour(vo, 1)["pattern"] = 3
+	})))
+	r, notes, err := FetchNotes(context.Background(), link, c)
+	if err != nil || r.Notes != "" {
+		t.Fatalf("notes in the recipe %q, %v", r.Notes, err)
+	}
+	want := []Note{
+		{"Pour 2 is set to boiling (BP) in xBloom, which can't be sent from here. Choose a temperature.", 2, false},
+		{"xBloom agitates before pour 3. That can't be set here and was left out.", 3, true},
+		{"xBloom also adds 9 ml of bypass water at 72 °C. That can't be set here and was left out.", 0, true},
+	}
+	if !reflect.DeepEqual(notes, want) {
+		t.Errorf("notes = %+v", notes)
+	}
+}

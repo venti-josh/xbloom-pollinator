@@ -54,13 +54,33 @@ var idPattern = regexp.MustCompile(`^[A-Za-z0-9+/=_-]{1,128}$`)
 // in a form that cannot be taken over exactly, is left where Validate refuses
 // it, and Notes says what happened. Errors are only for what could not be read.
 func Fetch(ctx context.Context, text string, c *http.Client) (recipe.Recipe, error) {
+	r, notes, err := FetchNotes(ctx, text, c)
+	var lines []string
+	for _, n := range notes {
+		lines = append(lines, n.Text)
+	}
+	r.Notes = strings.Join(lines, "\n")
+	return r, err
+}
+
+// Note is one thing to know about a recipe that was read.
+type Note struct {
+	Text string
+	Pour int // the number of the pour it is about, from 1, or 0
+	// Differs is set if xBloom's recipe does something that this one leaves out,
+	// so that the coffee will differ however well the values are corrected.
+	Differs bool
+}
+
+// FetchNotes is Fetch with the notes apart, and the recipe's Notes empty.
+func FetchNotes(ctx context.Context, text string, c *http.Client) (recipe.Recipe, []Note, error) {
 	id, ok := shareID(text)
 	if !ok {
-		return recipe.Recipe{}, ErrNotShareLink
+		return recipe.Recipe{}, nil, ErrNotShareLink
 	}
 	body, err := post(ctx, id, c)
 	if err != nil {
-		return recipe.Recipe{}, err
+		return recipe.Recipe{}, nil, err
 	}
 	return read(body)
 }
@@ -144,28 +164,35 @@ func post(ctx context.Context, id string, c *http.Client) ([]byte, error) {
 }
 
 // read maps xBloom's reply to a recipe.
-func read(body []byte) (recipe.Recipe, error) {
+func read(body []byte) (recipe.Recipe, []Note, error) {
 	var reply struct {
 		Result   string         `json:"result"`
 		RecipeVo map[string]any `json:"recipeVo"`
 	}
 	switch err := json.Unmarshal(body, &reply); {
 	case err != nil || reply.Result == "":
-		return recipe.Recipe{}, ErrUnreadable
+		return recipe.Recipe{}, nil, ErrUnreadable
 	case reply.Result != "success" || reply.RecipeVo == nil:
-		return recipe.Recipe{}, ErrNoRecipe
+		return recipe.Recipe{}, nil, ErrNoRecipe
 	}
 	vo := reply.RecipeVo
 	if vo["cupType"] == 4.0 {
-		return recipe.Recipe{}, ErrTea
+		return recipe.Recipe{}, nil, ErrTea
 	}
 	pours, ok := pourList(vo)
 	if !ok {
-		return recipe.Recipe{}, ErrUnreadable
+		return recipe.Recipe{}, nil, ErrUnreadable
 	}
 
-	var notes []string
-	note := func(format string, args ...any) { notes = append(notes, fmt.Sprintf(format, args...)) }
+	var notes []Note
+	pour := 0 // the one being read
+	note := func(format string, args ...any) {
+		notes = append(notes, Note{Text: fmt.Sprintf(format, args...), Pour: pour})
+	}
+	differs := func(format string, args ...any) {
+		note(format, args...)
+		notes[len(notes)-1].Differs = true
+	}
 	// number is m[key] if it is a number, and says so if it is not.
 	number := func(m map[string]any, key, what string) (float64, bool) {
 		n, ok := m[key].(float64)
@@ -201,6 +228,7 @@ func read(body []byte) (recipe.Recipe, error) {
 	total, spiral := 0.0, false
 	r.Pours = make([]recipe.Pour, 0, len(pours)) // not nil, as read back from YAML
 	for i, p := range pours {
+		pour = i + 1
 		what := func(s string) string { return fmt.Sprintf("%s for pour %d", s, i+1) }
 		out := recipe.Pour{
 			VolumeML: whole(p, "volume", what("water volume"), 0),
@@ -239,13 +267,14 @@ func read(body []byte) (recipe.Recipe, error) {
 		}
 		switch p["isEnableVibrationBefore"] {
 		case 1.0:
-			note("xBloom agitates before pour %d. That can't be set here and was left out.", i+1)
+			differs("xBloom agitates before pour %d. That can't be set here and was left out.", i+1)
 		case 2.0:
 		default:
 			note("xBloom didn't say whether to agitate before pour %d. It is left out here.", i+1)
 		}
 		r.Pours = append(r.Pours, out)
 	}
+	pour = 0
 
 	if spiral {
 		note(spiralNote)
@@ -256,7 +285,7 @@ func read(body []byte) (recipe.Recipe, error) {
 	case 1.0:
 		ml, _ := number(vo, "bypassVolume", "bypass volume")
 		temp, _ := number(vo, "bypassTemp", "bypass temperature")
-		note("xBloom also adds %g ml of bypass water at %g °C. That can't be set here and was left out.", ml, temp)
+		differs("xBloom also adds %g ml of bypass water at %g °C. That can't be set here and was left out.", ml, temp)
 	default:
 		note("xBloom didn't say whether this recipe adds bypass water. None is added here.")
 	}
@@ -265,8 +294,7 @@ func read(body []byte) (recipe.Recipe, error) {
 	if said, ok := vo["grandWater"].(float64); ok && r.DoseG > 0 && total > 0 && math.Abs(said-total/r.DoseG) > 0.05+1e-9 {
 		note("xBloom gives the ratio as 1:%g, but the pours make 1:%.1f. The pours are what is brewed.", said, total/r.DoseG)
 	}
-	r.Notes = strings.Join(notes, "\n")
-	return r, nil
+	return r, notes, nil
 }
 
 // grind is the grind size, 0 only if xBloom says the grinder is off.
