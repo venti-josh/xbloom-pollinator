@@ -372,7 +372,7 @@ func (r *runner) onDisconnected(err error) {
 // abandon forgets the connection and everything that was to be sent on it. The
 // status changes in one step, and before any Send returns.
 func (r *runner) abandon(next LinkState) {
-	r.update(func(s *Status) { s.Link, s.Machine, s.Note = next, protocol.Event{}, r.note() })
+	r.update(func(s *Status) { s.Link, s.Machine, s.StateInferred, s.Note = next, protocol.Event{}, false, r.note() })
 	if r.active != nil {
 		r.active.end(protocol.Event{}, ErrLinkLost)
 	}
@@ -440,7 +440,7 @@ func (r *runner) onEvent(e protocol.Event) {
 		case unasked || r.stated:
 			// An acknowledgement, whose state counts only for want of a report:
 			// a machine that was left armed sends none after a connection.
-			e.HasState, e.State, e.Raw, e.ErrorCode = false, protocol.Unknown, 0, 0
+			e = withoutState(e)
 		}
 	}
 	if e.HasState {
@@ -449,6 +449,7 @@ func (r *runner) onEvent(e protocol.Event) {
 	weighed := r.update(func(s *Status) {
 		if e.HasState {
 			s.Machine.State, s.Machine.Raw, s.Machine.ErrorCode = e.State, e.Raw, e.ErrorCode
+			s.StateInferred = e.Kind != protocol.KindState
 		}
 		switch e.Kind {
 		case protocol.KindWaterWeight:
@@ -467,11 +468,21 @@ func (r *runner) onEvent(e protocol.Event) {
 			r.publish()
 		}
 	}
+	// Every load sends the handshake again, and the answer can say Armed about
+	// the recipe before it. So no wait ever sees a state that is not a report.
+	if e.Kind != protocol.KindState {
+		e = withoutState(e)
+	}
 	// The one place where wait is asked. The request ends in pump, when its
 	// frames are out.
 	if q := r.active; q != nil && q.wait != nil && !q.matched && q.wait(e) {
 		q.matched, q.event = true, e
 	}
+}
+
+func withoutState(e protocol.Event) protocol.Event {
+	e.HasState, e.State, e.Raw, e.ErrorCode = false, protocol.Unknown, 0, 0
+	return e
 }
 
 // publish passes on new weights, and holds back the next for a moment. It goes

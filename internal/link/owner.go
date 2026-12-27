@@ -70,7 +70,11 @@ type Status struct {
 	// its answer to the handshake is taken. Without either, and with no
 	// connection, the state is Unknown.
 	Machine protocol.Event
-	Since   time.Time // when Link last changed
+	// StateInferred says that the machine's state was read from its answer to
+	// the handshake, which is our reading of that answer, and that the machine
+	// has not reported a state on this connection.
+	StateInferred bool
+	Since         time.Time // when Link last changed
 	// ReleasedUntil is when a release ends by itself, or zero.
 	ReleasedUntil time.Time
 	// Note is a sentence for the user, or "". After a link lost at a bad moment
@@ -198,8 +202,8 @@ func (o *Owner) cut(c chan Status) {
 // that come between two frames; the remaining frames are still written. A
 // machine that was already armed can say so again during a load, so to know
 // that the new recipe armed it, send the last step in a Send of its own.
-// An acknowledgement can carry a state too (protocol.Event.HasState): to wait
-// for the machine to change, check that Kind is KindState.
+// The state an acknowledgement can carry is taken out before wait sees it, so a
+// state there is always one the machine reported.
 // wait runs on the owner's goroutine: it must be quick and must not call Send.
 // See Subscribe about events that arrive swapped.
 //

@@ -1645,3 +1645,72 @@ func TestStateReportWinsOverTheAcknowledgement(t *testing.T) {
 		})
 	}
 }
+
+// The first load after connecting to an armed machine: its answer to the load's
+// own handshake says Armed, about the old recipe.
+func TestAnAcknowledgementNeverEndsAWait(t *testing.T) {
+	owner(t, func(r *rig) {
+		r.connected()
+		r.armed()
+		r.m.DropLink()
+		r.clock.Advance(3 * time.Second)
+		r.wantLink(link.Connected)
+		load := r.loadSteps()
+		before := len(r.m.Frames())
+		matchedAfter := -1
+		c := r.send(context.Background(), load, func(e protocol.Event) bool {
+			if e.Kind == protocol.KindAck && (e.HasState || e.Raw != 0 || e.ErrorCode != 0) {
+				t.Errorf("wait was given %+v", e)
+			}
+			if e.State != protocol.Armed { // it does not look at Kind
+				return false
+			}
+			matchedAfter = len(r.m.Frames()) - before
+			return true
+		}, protocol.ArmTimeout)
+		r.clock.Advance(5 * time.Second)
+		c.want(nil)
+		if matchedAfter != len(load) || c.event.Kind != protocol.KindState {
+			t.Errorf("matched %+v after %d frames, want a state report after %d", c.event, matchedAfter, len(load))
+		}
+	})
+}
+
+func TestStatusSaysWhetherTheStateIsInferred(t *testing.T) {
+	owner(t, func(r *rig) {
+		want := func(when string, s protocol.State, inferred bool) {
+			t.Helper()
+			synctest.Wait()
+			if got := r.o.Status(); got.Machine.State != s || got.StateInferred != inferred {
+				t.Errorf("%s: state %v, inferred %v, want %v, %v", when, got.Machine.State, got.StateInferred, s, inferred)
+			}
+		}
+		r.connected()
+		want("reported on connecting", protocol.Idle, false)
+		r.armed()
+		r.m.DropLink()
+		want("after a drop", protocol.Unknown, false)
+		r.clock.Advance(3 * time.Second)
+		want("armed, after connecting", protocol.Armed, true)
+		updates, cancel := r.o.Subscribe()
+		defer cancel()
+		<-updates
+		r.m.SetState(0x1F) // the same state, now reported
+		want("reported", protocol.Armed, false)
+		select {
+		case s := <-updates:
+			if s.StateInferred {
+				t.Errorf("update = %+v", s)
+			}
+		default:
+			t.Error("subscribers were not told")
+		}
+		r.send(context.Background(), steps(protocol.StatusQuery()), nil, 0).want(nil)
+		want("after another acknowledgement", protocol.Armed, false)
+		r.m.DropLink()
+		r.clock.Advance(3 * time.Second)
+		want("armed again", protocol.Armed, true)
+		r.m.DropLink()
+		want("dropped while inferred", protocol.Unknown, false)
+	})
+}
