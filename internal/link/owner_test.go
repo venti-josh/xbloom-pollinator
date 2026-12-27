@@ -901,6 +901,39 @@ func TestFailedWriteEndsTheSend(t *testing.T) {
 	})
 }
 
+// The news of a brew is over when the machine says that the brew is.
+func TestTheBrewNoteEndsWithTheBrew(t *testing.T) {
+	for code, stays := range map[byte]bool{0x24: false, 0x41: false, 0x01: false, 0x10: true, 0x0C: true} {
+		owner(t, func(r *rig) {
+			r.connected()
+			r.m.SetState(0x22)
+			r.m.DropLink()
+			r.clock.Advance(3 * time.Second)
+			r.wantLink(link.Connected)
+			if note := r.o.Status().Note; note != link.NoteBrew {
+				t.Fatalf("note = %q while it brews", note)
+			}
+			r.m.SetState(code)
+			synctest.Wait()
+			if note := r.o.Status().Note; (note == link.NoteBrew) != stays {
+				t.Errorf("after %#02x the note is %q", code, note)
+			}
+		})
+	}
+	// What is read from the answer to the handshake is not the machine's word.
+	owner(t, func(r *rig) {
+		r.connected()
+		r.m.SetState(0x22)
+		r.m.DropLink()
+		r.m.SetState(0x41)
+		r.m.Set(func(b *fakemachine.Behavior) { b.NoStateReport = true })
+		r.clock.Advance(3 * time.Second)
+		if s := r.o.Status(); !s.StateInferred || s.Note != link.NoteBrew {
+			t.Errorf("status = %+v", s)
+		}
+	})
+}
+
 func TestDropDuringSendReturnsLinkLost(t *testing.T) {
 	owner(t, func(r *rig) {
 		r.connected()

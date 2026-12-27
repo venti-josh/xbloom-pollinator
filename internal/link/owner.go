@@ -78,7 +78,9 @@ type Status struct {
 	// ReleasedUntil is when a release ends by itself, or zero.
 	ReleasedUntil time.Time
 	// Note is a sentence for the user, or "". After a link lost at a bad moment
-	// it stays until a Send succeeds.
+	// it stays until a Send succeeds. NoteBrew also goes when the machine reports
+	// that it is done or at rest; whether that is to be believed so soon after a
+	// lost link is not for this package to say.
 	Note string
 }
 

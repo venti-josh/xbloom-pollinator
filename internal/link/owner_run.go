@@ -450,6 +450,10 @@ func (r *runner) onEvent(e protocol.Event) {
 		if e.HasState {
 			s.Machine.State, s.Machine.Raw, s.Machine.ErrorCode = e.State, e.Raw, e.ErrorCode
 			s.StateInferred = e.Kind != protocol.KindState
+			if e.Kind == protocol.KindState && r.lostNote == NoteBrew && atRest(e.State) {
+				r.lostNote = "" // that brew is over
+				s.Note = r.note()
+			}
 		}
 		switch e.Kind {
 		case protocol.KindWaterWeight:
@@ -508,6 +512,11 @@ func (r *runner) onState(s protocol.State) {
 	if !(r.sentNote == NoteBrew && s == protocol.Armed || r.sentNote == NotePresets && s == protocol.Idle) {
 		r.sentNote, r.priorNote = "", ""
 	}
+}
+
+// atRest is a state in which a brew is over.
+func atRest(s protocol.State) bool {
+	return s == protocol.Done || s == protocol.Idle || s == protocol.AutoSelector
 }
 
 // Codes from docs/protocol.md, "Commands".
