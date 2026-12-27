@@ -98,7 +98,7 @@ func TestStatusWords(t *testing.T) {
 		},
 		"may be loaded, and not connected": {
 			snapshot{link: at(link.MachineOff, protocol.Unknown), activity: ended(core.LinkLost, 2*time.Hour), loaded: true},
-			Status{Headline: "Machine off or asleep", Detail: "A recipe may be loaded, and could still start. Look at the machine.", Name: "V60", Cancel: true, Acquire: "Try now"},
+			Status{Headline: "Machine off or asleep", Detail: "A recipe may be loaded, and could still start. Look at the machine.", Name: "V60", Cancel: true, Release: true, Acquire: "Try now"},
 		},
 		"weights of a brew": {
 			snapshot{link: with(at(link.Connected, protocol.Brewing), func(s *link.Status) { s.Machine.WaterG, s.Machine.CoffeeG = 42.4, 11.6 }), activity: core.Activity{Kind: core.KindBrew, RecipeName: "V60", Author: "owner", Started: now}, total: 240},

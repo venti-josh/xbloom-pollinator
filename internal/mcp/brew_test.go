@@ -342,6 +342,10 @@ func TestStatusOfEachState(t *testing.T) {
 		"in doubt":          {look{allowed: true, activity: doubt, link: idle}, "idle", "may still be brewing"},
 		"just begun":        {look{allowed: true, activity: brew, link: idle}, "idle", "being started"},
 		"may be loaded":     {look{allowed: true, loaded: true, link: idle}, "idle", "may still be loaded"},
+		"may be pouring":    {look{allowed: true, pouring: true, activity: lost, link: idle}, "idle", "so it may still be pouring. cancel_brew stops it"},
+		"pouring, silent":   {look{allowed: true, pouring: true, activity: lost, link: link.Status{Link: link.Connected}}, "unknown", "so it may still be pouring"},
+		"brews on":          {look{allowed: true, pouring: true, activity: lost, link: link.Status{Link: link.Connected, Machine: protocol.Event{State: protocol.Brewing}}}, "brewing", "is brewing"},
+		"back a day later":  {look{allowed: true, pouring: true, now: began.Add(24 * time.Hour), lost: began, activity: lost, link: idle}, "idle", "rest for half a minute"},
 		"dials are written": {look{allowed: true, activity: core.Activity{Kind: core.KindDial}, link: idle}, "idle", "written to the dials"},
 	} {
 		got := c.x.view()
@@ -357,13 +361,13 @@ func TestStatusOfEachState(t *testing.T) {
 		x     look
 		warns bool
 	}{
-		"just before":              {look{activity: lost, link: off, now: lost.Ended.Add(lostFor - time.Second)}, true},
-		"just after":               {look{activity: lost, link: off, now: lost.Ended.Add(lostFor)}, false},
-		"after, noted by the link": {look{activity: lost, link: noted, now: lost.Ended.Add(24 * time.Hour)}, false},
+		"just before":              {look{activity: lost, pouring: true, lost: lost.Ended, link: off, now: lost.Ended.Add(lostFor - time.Second)}, true},
+		"just after":               {look{activity: lost, pouring: true, lost: lost.Ended, link: off, now: lost.Ended.Add(lostFor)}, false},
+		"after, noted by the link": {look{activity: lost, pouring: true, lost: lost.Ended, link: noted, now: lost.Ended.Add(24 * time.Hour)}, false},
 		"after, may be loaded":     {look{activity: lost, loaded: true, link: off, now: lost.Ended.Add(24 * time.Hour)}, true},
-		"the clock was set back":   {look{activity: lost, link: off, now: lost.Ended.Add(-24 * time.Hour)}, true},
-		"another brew, noted":      {look{activity: hand, link: noted, now: began.Add(time.Hour)}, true},
-		"another brew, not noted":  {look{activity: hand, link: off, now: began.Add(time.Hour)}, false},
+		"the clock was set back":   {look{activity: lost, pouring: true, lost: lost.Ended, link: off, now: lost.Ended.Add(-24 * time.Hour)}, true},
+		"at the machine":           {look{activity: hand, pouring: true, lost: began.Add(time.Hour), link: noted, now: began.Add(time.Hour)}, true},
+		"it has ended":             {look{activity: lost, link: off, now: lost.Ended}, false},
 	} {
 		if got := c.x.view().Message; strings.HasPrefix(got, "The link to the machine was lost") != c.warns {
 			t.Errorf("%s: %q", name, got)
@@ -371,13 +375,13 @@ func TestStatusOfEachState(t *testing.T) {
 	}
 	// A brew that may be going on is what the message says first.
 	for name, x := range map[string]look{
-		"lost, off":                 {allowed: true, activity: lost, link: link.Status{Link: link.MachineOff}},
-		"lost, connecting":          {allowed: true, activity: lost},
-		"lost, agents off":          {activity: lost},
-		"lost, released":            {allowed: true, activity: lost, released: true, link: link.Status{Link: link.Released}},
+		"lost, off":                 {allowed: true, activity: lost, pouring: true, link: link.Status{Link: link.MachineOff}},
+		"lost, connecting":          {allowed: true, activity: lost, pouring: true},
+		"lost, agents off":          {activity: lost, pouring: true},
+		"lost, released":            {allowed: true, activity: lost, pouring: true, released: true, link: link.Status{Link: link.Released}},
 		"loaded, off":               {allowed: true, loaded: true, link: link.Status{Link: link.MachineOff}},
 		"loaded, connecting":        {allowed: true, loaded: true},
-		"begun at the machine, off": {allowed: true, link: noted},
+		"begun at the machine, off": {allowed: true, pouring: true, link: noted},
 	} {
 		if got := x.view().Message; !strings.HasPrefix(got, "The link to the machine was lost during a brew, which may still be running or about to start: the person has to look at the machine now.") {
 			t.Errorf("%s: %q", name, got)
@@ -413,6 +417,12 @@ func TestStatusAgreesWithTheCore(t *testing.T) {
 		"off":       func(r *rig) { r.m.PowerOff(); r.clock.Advance(time.Minute) },
 		"released":  func(r *rig) { must(r.T, r.svc.Release()); synctest.Wait() },
 		"forbidden": func(r *rig) { r.allow(false) },
+		"may be pouring": func(r *rig) {
+			r.setState(0x22)
+			r.m.DropLink()
+			r.m.SetState(0x41)
+			r.clock.Advance(3 * time.Second)
+		},
 		"left loaded": func(r *rig) {
 			r.m.DropAfter(4)
 			token, err := r.svc.BrewToken("two")
@@ -586,9 +596,17 @@ func TestStatusAfterALostLink(t *testing.T) {
 				t.Errorf("%s: %q", st.Link, st.Message)
 			}
 		}
+		// It is not said for ever.
+		r.clock.Advance(24 * time.Hour)
+		if st := a.status(); !strings.HasPrefix(st.Message, "A brew can't start now.") {
+			t.Errorf("a day later: %q", st.Message)
+		}
 		// The machine is used again, and switched off a day later.
 		r.m.PowerOn()
-		r.clock.Advance(time.Minute)
+		r.clock.Advance(2 * time.Minute)
+		if st := a.status(); !st.CanStartBrew || st.MayBePouring || st.Note != "" {
+			t.Errorf("on again: %+v", st)
+		}
 		r.m.PowerOff()
 		r.clock.Advance(lostFor)
 		if st := a.status(); st.Link != "off" || !strings.HasPrefix(st.Message, "A brew can't start now.") || st.LastActivity.Outcome != "link lost" {

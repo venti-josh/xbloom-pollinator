@@ -183,14 +183,18 @@ func untilStopping(ctx context.Context, h http.Handler) http.Handler {
 // if the first came while the machine was arming.
 //
 // A brew that pours is left alone: it was asked for, someone's cup is under it,
-// and the machine ends it by itself.
+// and the machine ends it by itself. That goes for one that lost its link as well,
+// although the machine may say since that it rests.
 func disarm(svc *core.Service, owner *link.Owner) {
 	// In this order: a brew that begins to pour meanwhile is seen by the last.
 	loaded := svc.MayBeLoaded()
+	_, pouring := svc.MayBePouring()
 	st := owner.Status()
 	if st.Link != link.Connected {
 		if loaded {
 			slog.Warn("a recipe may still be loaded, and the machine cannot be reached: check it")
+		} else if pouring {
+			slog.Warn("the link was lost during a brew, which may still be pouring: check the machine")
 		}
 		return
 	}
@@ -201,6 +205,9 @@ func disarm(svc *core.Service, owner *link.Owner) {
 	case protocol.Armed, protocol.AwaitingConfirm:
 	default:
 		if !loaded {
+			if pouring {
+				slog.Info("the machine may still be brewing after a lost link, and goes on")
+			}
 			return
 		}
 	}

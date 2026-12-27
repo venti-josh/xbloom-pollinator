@@ -59,7 +59,9 @@ type snapshot struct {
 	until    time.Time
 	released bool
 	loaded   bool // see core.MayBeLoaded
-	total    int  // the water of the activity's recipe in ml, 0 if not known
+	pouring  bool // see core.MayBePouring
+	lost     time.Time
+	total    int // the water of the activity's recipe in ml, 0 if not known
 	// How the last Cancel from the page ended, while it is about this activity.
 	uncancelled   bool // it was not confirmed
 	cancelled     bool // it was, a moment ago
@@ -73,6 +75,7 @@ func (s *server) look() snapshot {
 	x := snapshot{now: s.now(), link: s.owner.Status(), starting: s.starting.Load() > 0, writing: s.writing.Load() > 0, cancelling: s.cancelling.Load() > 0}
 	x.activity, _ = s.svc.Activity() // before MayBeLoaded, which says why
 	x.loaded = s.svc.MayBeLoaded()
+	x.lost, x.pouring = s.svc.MayBePouring()
 	x.total = s.water.of(x.activity)
 	s.lastCancel.show(&x)
 	x.since, x.until, x.released = s.svc.Released()
@@ -161,8 +164,12 @@ func (x snapshot) view() Status {
 	sending := running && a.Kind == core.KindDial // it begins right before the first frame
 	writing := x.writing || sending
 	maybe := x.loaded && !running // the activity is over, and the recipe may not be
+	lately := x.now.Sub(x.lost) < recent
+	pouring := x.pouring && (connected || lately) // off for longer, it has stopped
+	quiet := x.link.StateInferred || harmless(m.State) || m.State == protocol.Unknown
 
-	said := x.cancelling
+	said := x.cancelling || pouring && connected
+	warning := "" // of a machine that is out of reach
 	switch {
 	case x.cancelling:
 		v.Tone, v.Headline, v.Detail = "busy", "Cancelling…", "This can take 10 seconds."
@@ -174,7 +181,16 @@ func (x snapshot) view() Status {
 		v.Tone, v.Headline, v.Detail = "busy", "Not sure the brew has ended", ""
 	case (x.starting || brew && running) && !(connected && (m.State == protocol.Brewing || m.State == protocol.Paused)):
 		v.Tone, v.Headline, v.Detail = "busy", starting, startingDetail
-	case maybe && connected && (x.link.StateInferred || harmless(m.State) || m.State == protocol.Unknown):
+	case pouring && connected && quiet && !lately:
+		v.Tone, v.Headline, v.Detail = "busy", "Checking that the machine is at rest", "The link dropped during the last brew. This takes half a minute."
+	case pouring && connected && quiet:
+		v.Tone, v.Headline, v.Detail = "busy", "It may still be pouring", "The link dropped while it was brewing. Cancel, or stop it at the machine."
+		if x.uncancelled {
+			v.Detail = uncancelled
+		}
+	case pouring && !connected:
+		warning = "The link dropped while it was brewing, so it may still be pouring. Stop it at the machine."
+	case maybe && connected && quiet:
 		// It said so before, or has not said anything since.
 		v.Tone, v.Headline, v.Detail = "busy", "A recipe may be loaded", "It could still start. Cancel it, or stop it at the machine."
 		if x.uncancelled || a.Detail == core.ErrCancelUnconfirmed.Message {
@@ -182,11 +198,18 @@ func (x snapshot) view() Status {
 		}
 		said = true
 	case maybe && !connected:
-		v.Detail = "A recipe may be loaded, and could still start. Look at the machine."
+		warning = "A recipe may be loaded, and could still start. Look at the machine."
+	}
+	if warning != "" {
 		said = true
+		if x.released { // which has its own detail
+			v.Note = warning
+		} else {
+			v.Detail = warning
+		}
 	}
 	if brew {
-		v.brewWords(x, running, ended, atRest && !maybe)
+		v.brewWords(x, running, ended, atRest && !maybe && !pouring)
 	}
 	if said { // all there is to know now
 		v.Outcome = ""
@@ -200,7 +223,7 @@ func (x snapshot) view() Status {
 	}
 	switch x.link.Note {
 	case link.NoteBrew:
-		if !atRest && unwatched && !(brew && a.Outcome == core.LinkLost) {
+		if !atRest && unwatched && !pouring && !(brew && a.Outcome == core.LinkLost) {
 			v.Note = x.link.Note + ". It may still be running: check the machine."
 		}
 	case link.NotePresets:
@@ -221,8 +244,8 @@ func (x snapshot) view() Status {
 		v.Cancel = lost || unwatched
 	}
 	// The core refuses it while the recipes for the dials are on their way, and says so.
-	v.Cancel = v.Cancel || writing || x.starting || x.cancelling || brew && running || x.loaded
-	if brew && (running || x.loaded || v.Brew != "") {
+	v.Cancel = v.Cancel || writing || x.starting || x.cancelling || brew && running || x.loaded || pouring
+	if brew && (running || x.loaded || pouring && a.Outcome == core.LinkLost || v.Brew != "") {
 		v.Name = a.RecipeName
 	}
 	switch {
@@ -231,8 +254,10 @@ func (x snapshot) view() Status {
 	case x.link.Link == link.MachineOff && x.link.Note != link.NoteStuck:
 		v.Acquire = "Try now"
 	}
-	idle := !x.loaded && !running && !writing && !x.starting && !x.cancelling
-	v.Release = idle && !x.released && x.link.Note != link.NoteStuck && !(connected && held(m.State))
+	idle := !running && !writing && !x.starting && !x.cancelling
+	// Out of reach of Cancel, a machine in doubt can still be let go.
+	v.Release = idle && !x.released && x.link.Note != link.NoteStuck && !(connected && (x.loaded || pouring || held(m.State)))
+	idle = idle && !x.loaded && !pouring
 	rests := connected && (m.State == protocol.Idle || m.State == protocol.AutoSelector)
 	v.Ready = idle && !x.released && rests // as the core sees it, also if that is only inferred
 	v.Free = idle && (v.Ready || !v.Cancel)

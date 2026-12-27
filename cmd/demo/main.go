@@ -28,7 +28,7 @@ import (
 	"github.com/venti-josh/xbloom-pollinator/internal/web"
 )
 
-var states = []string{"ready", "off", "released", "armed", "brewing", "agent", "unknown-state", "inferred", "slow", "no-water", "stale-dial", "unknown-dial", "empty", "damaged", "unconfirmed", "stuck", "deleted"}
+var states = []string{"ready", "off", "released", "armed", "brewing", "agent", "unknown-state", "inferred", "slow", "no-water", "stale-dial", "unknown-dial", "empty", "damaged", "unconfirmed", "stuck", "deleted", "dropped"}
 
 func main() {
 	port := flag.Int("port", 8080, "the port on 127.0.0.1")
@@ -125,7 +125,7 @@ func begin(ctx context.Context, m *fakemachine.Machine, o *link.Owner, svc *core
 		return err
 	}
 	switch state {
-	case "ready", "no-water", "slow", "stale-dial", "brewing", "agent", "unconfirmed", "deleted":
+	case "ready", "no-water", "slow", "stale-dial", "brewing", "agent", "unconfirmed", "deleted", "dropped":
 		if err := svc.PutOnDial(ctx, [3]string{"morning-v60", "ethiopia-light", "decaf-evening"}, "owner"); err != nil {
 			return err
 		}
@@ -168,13 +168,22 @@ func begin(ctx context.Context, m *fakemachine.Machine, o *link.Owner, svc *core
 		if err := svc.Cancel(ctx); !errors.Is(err, core.ErrCancelUnconfirmed) {
 			return fmt.Errorf("the cancel was confirmed: %w", err)
 		}
-	case "brewing", "agent":
-		author := map[string]string{"brewing": "owner", "agent": "agent:kitchen-helper"}[state]
+	case "brewing", "agent", "dropped":
+		author := map[string]string{"agent": "agent:kitchen-helper"}[state]
+		if author == "" {
+			author = "owner"
+		}
 		token, err := svc.BrewToken("morning-v60")
 		if err != nil {
 			return err
 		}
-		return svc.Brew(ctx, "morning-v60", token, true, author)
+		if err := svc.Brew(ctx, "morning-v60", token, true, author); err != nil || state != "dropped" {
+			return err
+		}
+		// The link is lost in mid-brew, and the machine then says that it rests.
+		m.DropLink()
+		m.SetState(0x41)
+		return connected(ctx, o)
 	}
 	return nil
 }

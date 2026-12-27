@@ -313,7 +313,8 @@ func (s *server) cancel(w http.ResponseWriter, r *http.Request) {
 	before, _ := s.svc.Activity()
 	writing := s.writing.Load() > 0
 	name := ""
-	if before.Kind == core.KindBrew && (before.Outcome == core.Running || s.svc.MayBeLoaded()) {
+	_, pouring := s.svc.MayBePouring()
+	if before.Kind == core.KindBrew && (before.Outcome == core.Running || s.svc.MayBeLoaded() || pouring && before.Outcome == core.LinkLost) {
 		name = before.RecipeName
 	}
 	err := during(&s.cancelling, func() error {

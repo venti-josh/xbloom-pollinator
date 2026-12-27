@@ -211,12 +211,12 @@ func TestBrewThatWentWrong(t *testing.T) {
 			r.m.PowerOff()
 			r.clock.Advance(time.Second)
 			page := r.get("/")
-			a, _ := r.svc.Activity()
-			r.wantWords(page, a.Detail, "link lost", "Cancel")
-			r.wantNoWords(page, "Connected", "Link lost during brew") // that is the same news
+			const text = "The link dropped while it was brewing, so it may still be pouring. Stop it at the machine."
+			r.wantWords(page, text, "link lost", "Cancel")
+			r.wantNoWords(page, "Connected", core.ErrMayBeBrewing.Message, "Link lost during brew") // that is the same news
 			r.wantNotice(r.follow("/cancel", url.Values{}))
 			r.clock.Advance(time.Hour)
-			r.wantNoWords(r.get("/"), a.Detail, "Cancel")
+			r.wantNoWords(r.get("/"), text, "Cancel")
 		})
 	})
 	t.Run("no answer", func(t *testing.T) {

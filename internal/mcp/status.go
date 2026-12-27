@@ -19,6 +19,7 @@ type statusOut struct {
 	StateInferred bool   `json:"state_inferred"`
 
 	RecipeMayBeLoaded bool          `json:"recipe_may_be_loaded"`
+	MayBePouring      bool          `json:"may_be_pouring" jsonschema:"the link was lost during a brew, and nothing has shown since that it has ended"`
 	LastActivity      *activityJSON `json:"last_activity,omitempty" jsonschema:"missing if there was none since the service started"`
 
 	AgentsMayStart bool   `json:"agents_may_start" jsonschema:"the owner's setting"`
@@ -49,6 +50,8 @@ type look struct {
 	starting bool // a start_brew has not returned
 	activity core.Activity
 	loaded   bool
+	pouring  bool      // the link was lost in a brew that may still be going on
+	lost     time.Time // when
 	link     link.Status
 	allowed  bool
 	until    time.Time
@@ -60,6 +63,7 @@ func (s *server) machineStatus(_ context.Context, who caller, _ nothing) (status
 	x := look{starting: s.look(who), now: s.now()}
 	x.activity, _ = s.svc.Activity()
 	x.loaded = s.svc.MayBeLoaded() // after the activity, as the core says
+	x.lost, x.pouring = s.svc.MayBePouring()
 	x.link = s.owner.Status()
 	x.allowed = s.svc.Settings().AgentStartEnabled
 	_, x.until, x.released = s.svc.Released()
@@ -85,7 +89,7 @@ func (x look) view() statusOut {
 	m := x.link.Machine
 	out := statusOut{
 		Link: linkNames[x.link.Link], MachineState: stateNames[m.State], StateInferred: x.link.StateInferred,
-		RecipeMayBeLoaded: x.loaded, AgentsMayStart: x.allowed, Released: x.released, ReleasedUntil: when(x.until), Note: x.link.Note,
+		RecipeMayBeLoaded: x.loaded, MayBePouring: x.pouring, AgentsMayStart: x.allowed, Released: x.released, ReleasedUntil: when(x.until), Note: x.link.Note,
 	}
 	if x.link.Link != link.Connected || out.MachineState == "" {
 		out.MachineState = "unknown"
@@ -125,21 +129,19 @@ func (x look) view() statusOut {
 const lostFor = 30 * time.Minute
 
 // outOfReach reports whether the link is down and the machine may be pouring
-// unseen: after a brew that lost the link, or with a recipe loaded, which the core
-// takes back itself. The link's note is for a brew begun at the machine. It
-// outlasts a brew of ours by far, so then the activity tells.
+// unseen: after a brew that lost the link, whoever began it, or with a recipe
+// loaded, which the core takes back itself.
 func (x look) outOfReach() bool {
 	if x.link.Link == link.Connected {
 		return false
 	}
-	if a := x.activity; a.Kind == core.KindBrew && a.Outcome == core.LinkLost {
-		// Both times are of this process and carry the monotonic clock, so it does
-		// not matter if the Pi's clock is set in between. A time before Ended would
-		// count as recent.
-		return x.loaded || x.now.Sub(a.Ended) < lostFor
-	}
-	return x.loaded || x.link.Note == link.NoteBrew
+	return x.loaded || x.pouring && x.lately()
 }
+
+// lately reports whether the link was lost so recently that the machine can still
+// be pouring. Both times are of this process and carry the monotonic clock, so it
+// does not matter if the Pi's clock is set in between.
+func (x look) lately() bool { return x.now.Sub(x.lost) < lostFor }
 
 // whyNot says why an agent can't start a brew, or "". The core decides when one
 // is started; this foretells what it will say. What the machine is doing comes
@@ -194,6 +196,9 @@ func (x look) inTheWay() string {
 	if x.starting || running && (x.loaded || a.Detail == "") {
 		return "A brew is being started."
 	}
+	if x.pouring && x.lately() {
+		return "The link dropped while the machine was brewing, so it may still be pouring. cancel_brew stops it, or the person stops it at the machine."
+	}
 	switch x.link.Machine.State {
 	case protocol.Idle, protocol.AutoSelector:
 	case protocol.Armed:
@@ -208,6 +213,8 @@ func (x look) inTheWay() string {
 		return "The machine hasn't said what it is doing. The person has to look at it."
 	}
 	switch {
+	case x.pouring:
+		return "The link dropped during the last brew, so the machine has to rest for half a minute first. Look again then."
 	case running:
 		return "The machine says that it rests, but too soon for a finished brew: it may still be brewing. Wait half a minute, or call cancel_brew."
 	case x.loaded:
