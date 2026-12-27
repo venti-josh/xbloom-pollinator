@@ -3,7 +3,8 @@
 > **This pours near-boiling water, and it can be started from another room.**
 > Anyone on your home network can open the page and start a brew. Before each
 > one, someone has to look: cup in place, water in the tank, nobody's hands or
-> children near it. If anything looks wrong, stop it at the machine.
+> children near it. If anything looks wrong,
+> [stop it at the machine](#stop-it-at-the-machine).
 >
 > **It speaks an unofficial protocol.** People worked it out by watching the
 > official app. It has been tried with firmware `V12.0D.500` only. A firmware
@@ -121,7 +122,9 @@ it also makes a user called `pollinator` for it. It may ask for your password on
 the Pi. At the end it checks that the new version answers.
 
 Then open <http://xbloom.local>. If your phone does not find that name, use the
-Pi's address, such as `http://192.168.1.20`.
+Pi's address, such as `http://192.168.1.20`. If your Pi has another host name, the
+page refuses it (403) until you add `--host` and that name to `ExecStart` in
+`deploy/pollinator.service` and install again.
 
 The program starts by itself when the Pi does. It does not need the machine to
 be on: it keeps looking for it.
@@ -155,11 +158,23 @@ brew that is already pouring goes on at the machine.
   starts anything. It can take up to 40 seconds to begin.
 - **Cancel** is there whenever something is loaded or brewing, or might be. If you
   are next to the machine, stop it there instead.
-- **New recipe** starts an empty recipe, or reads one from a share link. Check an
+- **New recipe** starts one with 15 g and 240 ml filled in, which you change to
+  your taste, or reads one from a share link. Check an
   imported recipe before you brew it: some of its values are our reading of
   xBloom's format.
 - **History**, on a recipe's page, has its earlier versions. Deleted recipes can
   be brought back.
+
+### Stop it at the machine
+
+**Switch the machine off.** That does not depend on this program, the Pi or your
+network. Know where you do that before your first brew, and mind the hot water
+that is still in the dripper.
+
+The machine may have a gentler way, but we have not tried one and don't know which
+control it would be. (Turning the dials of a machine at rest changed nothing.) Look in
+xBloom's manual for the Studio: older manuals are for another model with other
+controls.
 
 ### The three dials
 
@@ -299,8 +314,8 @@ issue with the output of `probe`.
 
 ## When something is wrong
 
-**If the machine does something you don't want, stop it at the machine.** Don't
-look for the page first.
+**If the machine does something you don't want,
+[stop it at the machine](#stop-it-at-the-machine).** Don't look for the page first.
 
 - **The page does not open.** Try the Pi's address in place of the name. Look
   whether the program runs: `ssh xbloom.local systemctl status pollinator`.
@@ -376,8 +391,10 @@ differently. Stay at the machine the first time you do any of them.
   gives the machine to the xBloom app although a recipe is loaded.
 - **The dials can't be read back.** The page shows what the Pi wrote last, which
   can be out of date.
-- **If the link drops during a brew**, the program can't see or stop it. It never
-  repeats a start.
+- **If the link drops during a brew**, the program can't see or stop it until it is
+  connected again. Then it offers Cancel, and starts nothing until the machine has
+  finished, was cancelled or has rested for half a minute. It never repeats a
+  start.
 
 ## How it's built
 
