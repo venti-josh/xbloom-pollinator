@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -329,5 +330,78 @@ func TestHelp(t *testing.T) {
 	}
 	if code, _ := run(t, &fake{}); code != 2 {
 		t.Errorf("no arguments: exit %d, want 2", code)
+	}
+}
+
+// A state seen before the cancel says nothing about what the cancel did.
+func TestCancelFollowedBySilenceFails(t *testing.T) {
+	for name, afterCancel := range map[string][][]byte{
+		"silence":       nil,
+		"only an ack":   {notify(0x9E47)},
+		"only weights":  {water(1)},
+		"unknown state": {state(0x77)},
+		"still armed":   {state(0x01), state(0x1F)},
+		"no beans":      {state(0x0F)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fake{reply: func(f *fake, frame protocol.Frame) {
+				switch frame.Cmd {
+				case 0x1F56:
+					f.send(state(0x01), info())
+				case 0x9E47:
+					f.send(afterCancel...)
+				}
+			}}
+			code, out := run(t, f, "cancel")
+			if code == 0 || !strings.Contains(out, "may still be armed") {
+				t.Errorf("exit %d:\n%s", code, out)
+			}
+		})
+	}
+}
+
+func TestStatusSaysWhatWasDecoded(t *testing.T) {
+	for name, c := range map[string]struct {
+		packets [][]byte
+		code    int
+		want    string
+	}{
+		"both":        {[][]byte{state(0x01), info()}, 0, "machine state decoded: yes; machine information decoded: yes"},
+		"state only":  {[][]byte{state(0x01)}, 0, "machine state decoded: yes; machine information decoded: no"},
+		"info only":   {[][]byte{info()}, 0, "machine state decoded: no; machine information decoded: yes"},
+		"only weight": {[][]byte{water(1), notify(0x1F56)}, 1, "machine state decoded: no; machine information decoded: no"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fake{reply: func(f *fake, frame protocol.Frame) {
+				if frame.Cmd == 0x1F56 {
+					f.send(c.packets...)
+				}
+			}}
+			code, out := run(t, f, "status", "--for", "30ms")
+			if code != c.code || !strings.Contains(out, c.want) {
+				t.Errorf("exit %d, want %d and %q:\n%s", code, c.code, c.want, out)
+			}
+		})
+	}
+}
+
+func TestEveryCommandDisconnectsWhenConnectFails(t *testing.T) {
+	for _, name := range []string{"status", "hold", "load-example", "cancel"} {
+		f := &fake{connectErr: func(int) error { return errors.New("no machine") }}
+		args := []string{name}
+		if name == "hold" {
+			args = append(args, "--for", "20ms")
+		}
+		if code, out := run(t, f, args...); code == 0 || f.closes == 0 {
+			t.Errorf("%s: exit %d, %d disconnects:\n%s", name, code, f.closes, out)
+		}
+	}
+}
+
+func TestHoldSaysWhenTheBluetoothStackIsStuck(t *testing.T) {
+	f := &fake{connectErr: func(int) error { return fmt.Errorf("%w: %w", link.ErrBusy, context.DeadlineExceeded) }}
+	_, out := run(t, f, "hold", "--for", "20ms")
+	if !strings.Contains(out, "stop probe and start it again") {
+		t.Errorf("output:\n%s", out)
 	}
 }

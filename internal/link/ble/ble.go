@@ -27,6 +27,12 @@ const (
 	// BlueZ does not tell a central that the other side has gone, so both
 	// systems are asked this often.
 	pollEvery = 500 * time.Millisecond
+	// How long macOS has to answer a connection before the adapter is reset.
+	connectStuck = 15 * time.Second
+	// The longest Disconnect waits, past a stuck connection's reset.
+	disconnectBound = 30 * time.Second
+	// For an attempt to report where it got to once its context has ended.
+	reportGrace = time.Second
 	// The header an ATT write without response takes from the MTU.
 	attHeader = 3
 )
@@ -48,6 +54,17 @@ func enable() error {
 	}
 	enabled = true
 	return nil
+}
+
+// reset drops the CoreBluetooth managers; the next enable makes new ones.
+func reset() {
+	enableMu.Lock()
+	defer enableMu.Unlock()
+	log.Print("ble: the system never answered a connection; resetting Bluetooth")
+	if err := adapter.Reset(); err != nil {
+		log.Printf("ble: reset: %v", err)
+	}
+	enabled = false
 }
 
 // Scan reports each machine in range once, until ctx ends.
@@ -124,6 +141,7 @@ func uuid(s string) bluetooth.UUID {
 	return u
 }
 
+// conn is one connection. It implements link.Session.
 type conn struct {
 	device        bluetooth.Device
 	write, notify bluetooth.DeviceCharacteristic
@@ -134,99 +152,98 @@ type conn struct {
 	closeErr      error
 }
 
-func (c *conn) close() error {
+func (c *conn) Stream() *link.Stream { return c.stream }
+
+func (c *conn) Alive() bool {
+	up, err := c.device.Connected()
+	return err == nil && up
+}
+
+// Watch asks the device whether it is still there.
+func (c *conn) Watch(lost func()) {
+	tick := time.NewTicker(pollEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-c.stop:
+			return
+		case <-tick.C:
+		}
+		if !c.Alive() {
+			lost()
+			return
+		}
+	}
+}
+
+// Close turns off the subscription, disconnects and waits for the system to
+// say the device has gone.
+func (c *conn) Close() error {
 	c.once.Do(func() {
 		close(c.stop)
-		if c.stream != nil {
-			c.stream.Close()
-		}
 		// BlueZ keeps a watcher per subscription until it is turned off.
 		// CoreBluetooth drops it with the connection, and would wait 10 s for
 		// an answer from a machine that has gone.
 		if c.subscribed && runtime.GOOS != "darwin" {
 			c.notify.EnableNotifications(nil)
 		}
-		c.closeErr = c.device.Disconnect()
+		if err := c.device.Disconnect(); err != nil && c.Alive() {
+			c.closeErr = fmt.Errorf("ble: disconnect: %w", err)
+		}
+		// CoreBluetooth only asks for the disconnection.
+		for range 20 {
+			if !c.Alive() {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
 	})
 	return c.closeErr
 }
 
 // Transport is the machine over Bluetooth. It implements link.Transport.
 type Transport struct {
-	busy    chan struct{} // held by the one connection attempt
+	life    *link.Lifecycle
 	writeMu sync.Mutex
 	dropped atomic.Uint64
 
 	mu     sync.Mutex
-	conn   *conn
-	stream *link.Stream // of the latest connection
 	known  *bluetooth.Address
 	direct bool // whether to try the known address before scanning
 }
 
-var _ link.Transport = (*Transport)(nil)
+var (
+	_ link.Transport = (*Transport)(nil)
+	_ link.Session   = (*conn)(nil)
+)
 
 // NewBLE returns a *Transport, which also has Dropped, WriteLimit and
 // PrivateAddress. It does nothing until Connect.
-func NewBLE() link.Transport { return &Transport{busy: make(chan struct{}, 1)} }
+func NewBLE() link.Transport {
+	return &Transport{life: link.NewLifecycle(disconnectBound, reportGrace)}
+}
 
 func (t *Transport) current() *conn {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.conn
+	c, _ := t.life.Current().(*conn)
+	return c
 }
 
 // Connect implements link.Transport. The library's calls cannot be cancelled,
 // so when ctx ends the attempt is left to finish and then undone; the next
-// Connect waits for that.
+// Connect and Disconnect wait for that.
 func (t *Transport) Connect(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	select {
-	case t.busy <- struct{}{}:
-	case <-ctx.Done():
-		return fmt.Errorf("ble: an earlier attempt has not finished: %w", ctx.Err())
-	}
-	if t.current() != nil {
-		<-t.busy
-		return nil
-	}
-
-	type result struct {
-		c   *conn
-		err error
-	}
-	done := make(chan result)
-	go func() {
+	return t.life.Connect(ctx, func(ctx context.Context) (link.Session, error) {
 		c, err := t.attempt(ctx)
-		select {
-		case done <- result{c, err}: // the caller takes over, busy included
-		case <-ctx.Done():
-			if c != nil {
-				c.close()
-			}
-			<-t.busy
+		if err != nil {
+			return nil, err
 		}
-	}()
-	select {
-	case r := <-done:
-		defer func() { <-t.busy }()
-		if r.err != nil {
-			return r.err
-		}
-		t.mu.Lock()
-		t.conn, t.stream = r.c, r.c.stream
-		t.mu.Unlock()
-		go t.watch(r.c)
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+		return c, nil
+	})
 }
 
-// attempt connects to the address used last, or scans for the machine. After a
-// failure by address the next attempt scans, and the one after tries the
+// attempt connects to the address used last and, if that fails, scans for the
+// machine in the same attempt. If ctx ran out on the address, the next attempt
+// scans straight away; after a scan that found nothing, the next one tries the
 // address again.
 func (t *Transport) attempt(ctx context.Context) (*conn, error) {
 	if err := enable(); err != nil {
@@ -256,7 +273,7 @@ func (t *Transport) attempt(ctx context.Context) (*conn, error) {
 		t.mu.Lock()
 		t.direct = true
 		t.mu.Unlock()
-		return nil, fmt.Errorf("ble: machine not found: %w", err)
+		return nil, fmt.Errorf("ble: %w: %w", link.ErrNotFound, err)
 	}
 	c, err := t.dial(ctx, address)
 	if err == nil {
@@ -273,7 +290,16 @@ func (t *Transport) remember(a bluetooth.Address) {
 
 // dial connects and subscribes. On error nothing is left connected.
 func (t *Transport) dial(ctx context.Context, address bluetooth.Address) (_ *conn, err error) {
-	device, err := adapter.Connect(address, bluetooth.ConnectionParams{})
+	// The library gives up after 10 s on macOS by cancelling, and then waits
+	// for CoreBluetooth to answer the cancel, which it may never do. Reset
+	// ends that wait.
+	var unstick func()
+	if runtime.GOOS == "darwin" {
+		unstick = reset
+	}
+	device, err := link.Unstick(func() (bluetooth.Device, error) {
+		return adapter.Connect(address, bluetooth.ConnectionParams{})
+	}, connectStuck, unstick)
 	if err != nil {
 		return nil, fmt.Errorf("ble: connect: %w", err)
 	}
@@ -284,7 +310,10 @@ func (t *Transport) dial(ctx context.Context, address bluetooth.Address) (_ *con
 	c := &conn{device: device, stop: make(chan struct{})}
 	defer func() {
 		if err != nil {
-			c.close()
+			c.Close()
+			if c.stream != nil {
+				c.stream.Close()
+			}
 		}
 	}()
 
@@ -323,28 +352,6 @@ func (t *Transport) dial(ctx context.Context, address bluetooth.Address) (_ *con
 	return c, nil
 }
 
-// watch ends the connection once the device reports that it has gone.
-func (t *Transport) watch(c *conn) {
-	tick := time.NewTicker(pollEvery)
-	defer tick.Stop()
-	for {
-		select {
-		case <-c.stop:
-			return
-		case <-tick.C:
-		}
-		if up, err := c.device.Connected(); err != nil || !up {
-			t.mu.Lock()
-			if t.conn == c {
-				t.conn = nil
-			}
-			t.mu.Unlock()
-			c.close()
-			return
-		}
-	}
-}
-
 // maxWrite is the longest write the connection takes in one piece, or 0 if the
 // system does not say.
 func maxWrite(c bluetooth.DeviceCharacteristic) int {
@@ -381,39 +388,11 @@ func (t *Transport) Write(ctx context.Context, b []byte) error {
 }
 
 // Notifications implements link.Transport.
-func (t *Transport) Notifications() <-chan []byte {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.stream == nil {
-		return link.Closed()
-	}
-	return t.stream.C()
-}
+func (t *Transport) Notifications() <-chan []byte { return t.life.Notifications() }
 
-// Disconnect implements link.Transport. To give up on a Connect still running,
-// end its context.
-func (t *Transport) Disconnect() error {
-	t.mu.Lock()
-	c := t.conn
-	t.conn = nil
-	t.mu.Unlock()
-	if c == nil {
-		return nil
-	}
-	err := c.close()
-	// CoreBluetooth only asks for the disconnection; give it time to happen
-	// before a command line tool exits.
-	for range 20 {
-		if up, e := c.device.Connected(); e != nil || !up {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if err != nil {
-		return fmt.Errorf("ble: disconnect: %w", err)
-	}
-	return nil
-}
+// Disconnect implements link.Transport. It also waits for an attempt that
+// Connect gave up on, so that a program does not exit with one still dialling.
+func (t *Transport) Disconnect() error { return t.life.Disconnect() }
 
 // Dropped counts the notification packets lost because nobody was reading.
 func (t *Transport) Dropped() uint64 { return t.dropped.Load() }

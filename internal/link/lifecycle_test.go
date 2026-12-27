@@ -1,0 +1,290 @@
+package link
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// session is a Session whose teardown the test can hold up.
+type session struct {
+	stream  *Stream
+	release chan struct{} // Close returns when this is closed
+	closing chan struct{} // closed when Close has been called
+	done    atomic.Bool   // Close has returned
+	dead    atomic.Bool
+	once    sync.Once
+	lost    chan func()
+}
+
+func newTestSession() *session {
+	return &session{stream: NewStream(1), release: make(chan struct{}), closing: make(chan struct{}), lost: make(chan func(), 1)}
+}
+
+func (s *session) Stream() *Stream   { return s.stream }
+func (s *session) Alive() bool       { return !s.dead.Load() }
+func (s *session) Watch(lost func()) { s.lost <- lost }
+func (s *session) Close() error {
+	s.once.Do(func() { close(s.closing) })
+	<-s.release
+	s.done.Store(true)
+	return nil
+}
+
+func giving(s Session) func(context.Context) (Session, error) {
+	return func(context.Context) (Session, error) { return s, nil }
+}
+
+// pending reports that c has not been closed or sent to yet.
+func pending[T any](c <-chan T) bool {
+	select {
+	case <-c:
+		return false
+	case <-time.After(30 * time.Millisecond):
+		return true
+	}
+}
+
+func within[T any](t *testing.T, c <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-c:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+		panic("unreachable")
+	}
+}
+
+func connected(t *testing.T, l *Lifecycle) *session {
+	t.Helper()
+	s := newTestSession()
+	if err := l.Connect(context.Background(), giving(s)); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestNoConnectBeginsUntilTheOldTeardownIsDone(t *testing.T) {
+	l := NewLifecycle(5*time.Second, 10*time.Millisecond)
+	old := connected(t, l)
+	notifications := l.Notifications()
+	within(t, old.lost, "the watcher")() // the link drops
+	within(t, old.closing, "teardown")
+	if l.Current() != nil {
+		t.Error("a lost session is still current")
+	}
+
+	began := make(chan struct{})
+	result := make(chan error, 1)
+	next := newTestSession()
+	go func() {
+		result <- l.Connect(context.Background(), func(context.Context) (Session, error) {
+			if !old.done.Load() {
+				t.Error("attempt began during the old teardown")
+			}
+			close(began)
+			return next, nil
+		})
+	}()
+	if !pending(began) {
+		t.Fatal("attempt began during the old teardown")
+	}
+	if !pending(notifications) {
+		t.Fatal("the stream closed before the teardown was done")
+	}
+	close(old.release)
+	if err := within(t, result, "Connect"); err != nil {
+		t.Fatal(err)
+	}
+	if _, open := <-notifications; open {
+		t.Error("the old stream is still open")
+	}
+	if l.Current() != next {
+		t.Error("the new session is not current")
+	}
+}
+
+func TestConnectGivesUpWaitingWithItsContext(t *testing.T) {
+	l := NewLifecycle(5*time.Second, 10*time.Millisecond)
+	old := connected(t, l)
+	within(t, old.lost, "the watcher")()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	err := l.Connect(ctx, func(context.Context) (Session, error) {
+		t.Error("attempt began during the old teardown")
+		return nil, errors.New("no")
+	})
+	if !errors.Is(err, ErrBusy) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error = %v, want ErrBusy and the deadline", err)
+	}
+	close(old.release)
+}
+
+func TestDisconnectWaitsForAnAbandonedAttempt(t *testing.T) {
+	l := NewLifecycle(5*time.Second, 10*time.Millisecond)
+	late := newTestSession()
+	finish := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	err := l.Connect(ctx, func(context.Context) (Session, error) {
+		cancel()
+		<-finish // a library call that takes no context
+		return late, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Connect = %v", err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- l.Disconnect() }()
+	if !pending(result) {
+		t.Fatal("Disconnect returned while the attempt was still running")
+	}
+	close(finish)
+	within(t, late.closing, "the late session to be closed")
+	if !pending(result) {
+		t.Fatal("Disconnect returned before the late session was closed")
+	}
+	close(late.release)
+	if err := within(t, result, "Disconnect"); err != nil {
+		t.Fatal(err)
+	}
+	if l.Current() != nil {
+		t.Error("the abandoned session became current")
+	}
+}
+
+func TestDisconnectStopsAtItsBoundWhenTeardownHangs(t *testing.T) {
+	l := NewLifecycle(50*time.Millisecond, 10*time.Millisecond)
+	s := connected(t, l)
+	notifications := l.Notifications()
+	result := make(chan error, 1)
+	go func() { result <- l.Disconnect() }()
+	if err := within(t, result, "Disconnect"); !errors.Is(err, ErrTeardownTimeout) {
+		t.Errorf("Disconnect = %v, want ErrTeardownTimeout", err)
+	}
+	// The reader is still told that the connection is over.
+	within(t, notifications, "the stream to close")
+	close(s.release)
+}
+
+func TestDisconnectDuringALiveConnect(t *testing.T) {
+	l := NewLifecycle(5*time.Second, 10*time.Millisecond)
+	s := newTestSession()
+	close(s.release)
+	began, finish := make(chan struct{}), make(chan struct{})
+	connect := make(chan error, 1)
+	go func() {
+		connect <- l.Connect(context.Background(), func(context.Context) (Session, error) {
+			close(began)
+			<-finish
+			return s, nil
+		})
+	}()
+	within(t, began, "the attempt")
+	disconnect := make(chan error, 1)
+	go func() { disconnect <- l.Disconnect() }()
+	if !pending(disconnect) {
+		t.Fatal("Disconnect returned during the attempt")
+	}
+	close(finish)
+	if err := within(t, connect, "Connect"); err == nil {
+		t.Error("Connect succeeded although Disconnect was called")
+	}
+	if err := within(t, disconnect, "Disconnect"); err != nil {
+		t.Fatal(err)
+	}
+	if !s.done.Load() || l.Current() != nil {
+		t.Error("left connected")
+	}
+}
+
+func TestConnectReplacesASessionThatHasGone(t *testing.T) {
+	l := NewLifecycle(5*time.Second, 10*time.Millisecond)
+	old := connected(t, l)
+	close(old.release)
+	old.dead.Store(true) // the watcher has not noticed yet
+	next := newTestSession()
+	if err := l.Connect(context.Background(), giving(next)); err != nil {
+		t.Fatal(err)
+	}
+	if l.Current() != next || !old.done.Load() {
+		t.Error("Connect kept a connection that had dropped")
+	}
+}
+
+func TestConnectKeepsALiveSession(t *testing.T) {
+	l := NewLifecycle(5*time.Second, 10*time.Millisecond)
+	s := connected(t, l)
+	if err := l.Connect(context.Background(), func(context.Context) (Session, error) {
+		t.Error("a second attempt")
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	close(s.release)
+}
+
+func TestConnectKeepsTheAttemptsErrorWhenTimeRunsOut(t *testing.T) {
+	l := NewLifecycle(5*time.Second, time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	err := l.Connect(ctx, func(ctx context.Context) (Session, error) {
+		<-ctx.Done()
+		return nil, fmt.Errorf("%w: %w", ErrNotFound, ctx.Err())
+	})
+	if !errors.Is(err, ErrNotFound) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error = %v, want not found and the deadline", err)
+	}
+}
+
+func TestUnstick(t *testing.T) {
+	stuck := make(chan struct{})
+	got, err := Unstick(func() (int, error) {
+		<-stuck
+		return 7, nil
+	}, 10*time.Millisecond, func() { close(stuck) })
+	if got != 7 || err != nil {
+		t.Fatalf("Unstick = %d, %v", got, err)
+	}
+	if got, _ := Unstick(func() (int, error) { return 3, nil }, time.Hour, func() { t.Error("unstuck a call that returned") }); got != 3 {
+		t.Fatal(got)
+	}
+	if got, _ := Unstick(func() (int, error) { return 4, nil }, time.Nanosecond, nil); got != 4 {
+		t.Fatal(got)
+	}
+}
+
+// Run with -race: drops, connects and disconnects from several goroutines.
+func TestLifecycleRaces(t *testing.T) {
+	l := NewLifecycle(5*time.Second, time.Millisecond)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				s := newTestSession()
+				close(s.release)
+				ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+				if l.Connect(ctx, giving(s)) == nil {
+					select {
+					case lost := <-s.lost:
+						go lost()
+					default:
+					}
+				}
+				cancel()
+				l.Notifications()
+				l.Disconnect()
+			}
+		}()
+	}
+	wg.Wait()
+	if err := l.Disconnect(); err != nil || l.Current() != nil {
+		t.Errorf("Disconnect = %v, current %v", err, l.Current())
+	}
+}

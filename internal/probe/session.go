@@ -66,6 +66,7 @@ type session struct {
 	acked         map[uint16]bool
 	state         byte
 	sawState      bool
+	sawInfo       bool
 	lost          uint64
 }
 
@@ -122,6 +123,7 @@ func (s *session) send(ctx context.Context, b []byte) error {
 func (s *session) receive(packet []byte, until func(protocol.Frame) bool) (hit bool) {
 	for _, rx := range s.red.packet(packet) {
 		s.notifications++
+		s.sawInfo = s.sawInfo || rx.info
 		if rx.ok {
 			s.acked[rx.frame.Cmd] = true
 			if state, ok := stateOf(rx.frame); ok {

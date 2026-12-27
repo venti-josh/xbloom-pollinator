@@ -13,6 +13,17 @@ import (
 // ErrNotConnected is returned by Write when there is no connection.
 var ErrNotConnected = errors.New("link: not connected")
 
+var (
+	// ErrBusy is returned by Connect when its context ended while an earlier
+	// attempt or teardown was still running.
+	ErrBusy = errors.New("link: an earlier connection attempt or teardown has not finished")
+	// ErrNotFound is wrapped by Connect when no machine was seen.
+	ErrNotFound = errors.New("link: machine not found")
+	// ErrTeardownTimeout is returned by Disconnect when the Bluetooth stack did
+	// not finish in time, so the machine may still be connected.
+	ErrTeardownTimeout = errors.New("link: disconnection did not finish; the machine may still be connected")
+)
+
 // Transport is the one connection to the machine.
 type Transport interface {
 	// Connect finds the machine, connects and subscribes to its

@@ -39,6 +39,7 @@ type rxFrame struct {
 	hex, desc string
 	frame     protocol.Frame
 	ok        bool // frame holds a frame whose checksum matched
+	info      bool // the machine information was read
 }
 
 // packet splits b into frames and renders each.
@@ -113,7 +114,7 @@ func (r *redactor) machineInfo(rx *rxFrame, b []byte, err error) {
 					// The checksum is computed over the serial.
 					mask[len(b)-2], mask[len(b)-1] = true, true
 				}
-				rx.hex = r.hex(b, mask)
+				rx.hex, rx.info = r.hex(b, mask), true
 				rx.desc = fmt.Sprintf("machine information: serial %s, model %q, firmware %q, water level %d, system status %d",
 					shown, model, firmware, d[33], byteAt(d, 34))
 				if len(d) > 36 {

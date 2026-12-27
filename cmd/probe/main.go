@@ -13,7 +13,10 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// A dropped SSH session must not kill the program before it disconnects:
+	// BlueZ would keep the machine's one connection.
+	signal.Ignore(syscall.SIGPIPE)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	// The first Ctrl-C ends the command tidily; a second one kills it.
 	context.AfterFunc(ctx, stop)
 	os.Exit(probe.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, probe.Deps{

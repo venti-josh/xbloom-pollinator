@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/venti-josh/xbloom-pollinator/internal/link"
 	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
 )
 
@@ -33,16 +34,24 @@ func (s *session) status(ctx context.Context, d time.Duration) int {
 	}
 	end := s.listen(ctx, d, nil)
 	s.flush()
+	s.logf("notifications: %d", s.notifications)
+	s.logf("machine state decoded: %s; machine information decoded: %s", yesNo(s.sawState), yesNo(s.sawInfo))
 	switch {
 	case end == closed:
 		s.logf("%v", errLinkLost)
-	case s.notifications == 0:
-		s.logf("the machine sent nothing")
+	case !s.sawState && !s.sawInfo:
+		s.logf("the machine did not report itself")
 	default:
-		s.logf("notifications: %d", s.notifications)
 		return 0
 	}
 	return 1
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
 }
 
 // The example recipe of docs/protocol.md: 15 g, grind 60, four spiral pours.
@@ -144,8 +153,9 @@ func orNone(s []string) string {
 	return strings.Join(s, ", ")
 }
 
-// Cancelling has failed if the machine still reports one of these.
-var loadedStates = []byte{0x10, 0x1D, 0x1E, 0x1F, 0x22, 0x23, 0x3B}
+// Only these states, seen after a cancel, show that no recipe is loaded:
+// idle, coffee ready, presets saved, and brew complete (or Auto mode).
+var clearStates = []byte{0x01, 0x24, 0x25, 0x41}
 
 func (s *session) cancel(ctx context.Context) int {
 	defer s.disconnect()
@@ -155,29 +165,34 @@ func (s *session) cancel(ctx context.Context) int {
 		if s.listen(ctx, s.pace.handshake, nil) == closed {
 			err = errLinkLost
 		} else {
+			// Nothing seen before the cancel says what the cancel did.
+			s.drain()
+			s.sawState, s.notifications, s.acked = false, 0, map[uint16]bool{}
 			err = s.send(ctx, command(0x9E47, []byte{0x01}))
 		}
 	}
 	if err != nil {
 		s.logf("cancel not sent: %v", err)
+		s.logf("the machine may still be armed; check it")
 		return 1
 	}
 	end := s.listen(ctx, s.pace.afterCancel, nil)
 	s.flush()
+	var why string
 	switch {
+	case s.sawState && slices.Contains(clearStates, s.state):
+		s.logf("cancel was sent; the machine then reported %s", stateText(s.state))
+		return 0
+	case s.sawState:
+		why = "the machine then reported " + stateText(s.state)
 	case end == closed:
-		s.logf("link lost after cancel was sent; check the machine")
+		why = "the link was lost before the machine reported a state"
 	case s.notifications == 0:
-		s.logf("cancel was sent but the machine sent nothing back; check the machine")
-	case !s.sawState:
-		s.logf("cancel was sent; the machine reported no state, so check the machine")
-		return 0
-	case slices.Contains(loadedStates, s.state):
-		s.logf("cancel was sent but the last state is still %s", stateText(s.state))
+		why = "the machine sent nothing back"
 	default:
-		s.logf("cancel was sent; last state reported: %s", stateText(s.state))
-		return 0
+		why = "the machine reported no state"
 	}
+	s.logf("cancel was sent, but %s: the machine may still be armed; check it", why)
 	return 1
 }
 
@@ -207,6 +222,9 @@ func (s *session) hold(ctx context.Context, d time.Duration) int {
 		if err := s.connect(ctx); err != nil {
 			if ctx.Err() == nil {
 				s.logf("connect failed: %v", err)
+				if errors.Is(err, link.ErrBusy) {
+					s.logf("the Bluetooth stack has not finished an earlier attempt; if this repeats, stop probe and start it again")
+				}
 				wait()
 			}
 			continue
