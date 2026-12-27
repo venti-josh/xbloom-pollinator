@@ -15,6 +15,7 @@ every fact names where it came from.
 | **[B]** | <https://github.com/Janczykkkko/xbloom-ble> (read at commit `1ce4110`). The file is named after the tag, for example [B protocol.py]. |
 | **[A]** | <https://github.com/matthewnitschke/xbloom-api-doc> (read at commit `82fe6d8`). Example: [A command-frame.md]. |
 | **[M]** | Measured by this project on its own machine: firmware `V12.0D.500`, from a macOS host, 2026-12-26. Logs are in [captures/](captures/); **[M, unpublished log]** marks what rests on a log that is not there. |
+| **[X]** | xBloom's own servers, seen on 2026-12-26: a reply to one public share link, the page it opens and that page's script. Used only under [Share links](#share-links). Not tried on the machine. |
 
 [A] also relays facts from <https://github.com/fhenwood/PyBloom> (marked
 "PyBloom" below), and [B]'s cloud code says it follows
