@@ -56,6 +56,9 @@ type fake struct {
 	closes   int
 	// reply returns the packets the machine sends after a write.
 	reply func(f *fake, frame protocol.Frame)
+	// writeErr, if set, is what a write returns. The frame still reaches the
+	// machine, as a write that reports failure may.
+	writeErr func(frame protocol.Frame) error
 	// connectErr, if set, decides whether the nth connect (from 1) fails.
 	connectErr func(n int) error
 }
@@ -83,6 +86,9 @@ func (f *fake) Write(ctx context.Context, b []byte) error {
 	f.mu.Unlock()
 	if f.reply != nil {
 		f.reply(f, frame)
+	}
+	if f.writeErr != nil {
+		return f.writeErr(frame)
 	}
 	return nil
 }
@@ -139,6 +145,7 @@ var testPace = pace{
 	arm:          100 * time.Millisecond,
 	baseline:     10 * time.Millisecond,
 	afterCancel:  20 * time.Millisecond,
+	afterStop:    100 * time.Millisecond,
 	weights:      time.Hour,
 	connect:      time.Second,
 	retry:        time.Millisecond,

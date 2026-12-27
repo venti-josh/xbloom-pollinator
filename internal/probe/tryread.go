@@ -57,9 +57,10 @@ func (a *attempted) allows(f protocol.Frame) bool {
 var (
 	// The code is sent only when the machine is idle or at the Auto selector.
 	restingStates = []byte{0x01, 0x41}
-	// Any of these afterwards means the code did something to a brew: loading,
-	// armed, awaiting confirmation, starting or brewing.
-	stirringStates = []byte{0x1D, 0x1F, 0x1E, 0x22, 0x10, 0x23, 0x3B}
+	// The only states that need no cancel afterwards: idle, the Auto
+	// selector, and the two of saving presets. Anything else may be a brew in
+	// waiting; with the machine empty, even a refusal for no water or beans.
+	harmlessAfter = []byte{0x01, 0x41, 0x25, 0x43}
 )
 
 // replies is what arrived after the code was sent.
@@ -69,7 +70,7 @@ type replies struct {
 	newCodes   []uint16 // in order of appearance
 	lengths    map[uint16][]int
 	states     []byte // the state before, then each change
-	stirred    byte   // the first stirring state
+	stirred    string // the first state that calls for cancel
 	unreadable int
 }
 
@@ -84,9 +85,11 @@ func (r *replies) observe(rx rxFrame, cmd uint16) {
 		if len(r.states) == 0 || r.states[len(r.states)-1] != state {
 			r.states = append(r.states, state)
 		}
-		if r.stirred == 0 && slices.Contains(stirringStates, state) {
-			r.stirred = state
+		if r.stirred == "" && !slices.Contains(harmlessAfter, state) {
+			r.stirred = stateText(state)
 		}
+	} else if r.stirred == "" && f.Type == protocol.TypeNotify && f.Cmd == cmdState {
+		r.stirred = "a state this tool cannot read"
 	}
 	if _, _, weight := weightOf(f); weight || r.before[f.Cmd] {
 		return
@@ -168,36 +171,65 @@ func (s *session) tryRead(ctx context.Context, d time.Duration) int {
 	// Without the serial number, it could not be recognised in a reply.
 	s.red.hideUnknown = !s.red.off && !s.sawInfo
 	s.observe = func(rx rxFrame) { r.observe(rx, s.try.cmd) }
+	if !s.red.off && !s.red.addressKnown {
+		s.logf("WARNING: this computer does not give the machine's Bluetooth address, so it is not masked below; check replies for it before publishing them")
+	}
+	code := 0
 	frame := protocol.Encode(protocol.Frame{Type: s.try.typ, Cmd: s.try.cmd, Payload: s.try.payload})
 	if err := s.send(ctx, frame); err != nil {
-		return notSent(err.Error())
+		if !s.try.sent {
+			return notSent(err.Error())
+		}
+		code = 1
+		s.logf("%v: it may have been sent; check the machine", err)
 	}
-	end := s.listen(ctx, d, func(protocol.Frame) bool { return r.stirred != 0 })
+	stirred := func(protocol.Frame) bool { return r.stirred != "" }
+	end := s.listen(ctx, d, stirred)
+	interrupted := ctx.Err() != nil
+	// After Ctrl-C the cancel must still go out, and a state may be on its way.
+	uncancelled := context.WithoutCancel(ctx)
+	if interrupted && end == waited && r.stirred == "" {
+		s.logf("interrupted: still watching for %s (Ctrl-C again ends at once)", s.pace.afterStop)
+		end = s.listen(uncancelled, s.pace.afterStop, stirred)
+	}
 	if end == waited {
 		s.drain()
 	}
 
-	code := 0
 	switch {
-	case r.stirred != 0:
+	case r.stirred != "":
 		code = 1
-		s.logf("!!! AFTER THE CODE THE MACHINE REPORTED %s", stateText(r.stirred))
-		// Cancel even if Ctrl-C has been pressed.
-		uncancelled := context.WithoutCancel(ctx)
-		if err := s.send(uncancelled, command(0x9E47, []byte{0x01})); err != nil {
-			s.logf("!!! CANCEL COULD NOT BE SENT (%v): go to the machine and stop it", err)
-		} else {
-			s.logf("!!! SENT CANCEL: check the machine")
-			s.listen(uncancelled, s.pace.afterCancel, nil)
-		}
+		s.cancelAfterCode(uncancelled, r)
 	case end == closed:
 		code = 1
 		s.logf("the link was lost after the code was sent: check the machine")
-	case ctx.Err() != nil:
+	case interrupted:
 		code = 1
 		s.logf("interrupted: the machine is no longer watched, so check it")
 	}
 	s.flush()
 	s.summarise(r)
 	return code
+}
+
+// cancelAfterCode sends cancel, then says whether the machine is clear of it.
+func (s *session) cancelAfterCode(ctx context.Context, r *replies) {
+	// What is waiting now arrived before the cancel.
+	queued := len(s.t.Notifications())
+	err := s.send(ctx, command(0x9E47, []byte{0x01}))
+	s.logf("!!! AFTER THE CODE THE MACHINE REPORTED %s", r.stirred)
+	if err != nil {
+		s.logf("!!! CANCEL COULD NOT BE SENT (%v): the machine may still be armed; go to it and stop it", err)
+		return
+	}
+	s.logf("!!! SENT CANCEL: check the machine")
+	s.take(queued)
+	s.sawState = false
+	s.listen(ctx, s.pace.afterCancel, nil)
+	s.drain()
+	if s.sawState && slices.Contains(clearStates, s.state) {
+		s.logf("after cancel the machine reported %s", stateText(s.state))
+		return
+	}
+	s.logf("!!! no clear state followed the cancel: the machine may still be armed")
 }

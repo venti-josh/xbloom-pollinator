@@ -29,6 +29,7 @@ type pace struct {
 	sessionStart, handshake, dose, cup time.Duration // after each load step
 	arm                                time.Duration // for the armed state
 	baseline                           time.Duration // before try-read sends
+	afterStop                          time.Duration // try-read's watch after Ctrl-C
 	afterCancel                        time.Duration
 	weights                            time.Duration // between weight summaries
 	connect                            time.Duration // for one attempt
@@ -44,6 +45,7 @@ var defaultPace = pace{
 	arm:          10 * time.Second,
 	baseline:     3 * time.Second,
 	afterCancel:  5 * time.Second,
+	afterStop:    3 * time.Second,
 	weights:      10 * time.Second,
 	connect:      45 * time.Second,
 	retry:        time.Second,
@@ -231,9 +233,12 @@ func (s *session) listen(ctx context.Context, d time.Duration, until func(protoc
 }
 
 // drain prints the notifications already waiting.
-func (s *session) drain() {
+func (s *session) drain() { s.take(link.Buffer) }
+
+// take prints up to n waiting notifications.
+func (s *session) take(n int) {
 	ch := s.t.Notifications()
-	for range link.Buffer {
+	for range n {
 		select {
 		case packet, ok := <-ch:
 			if !ok {

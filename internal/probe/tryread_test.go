@@ -1,12 +1,16 @@
 package probe
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/venti-josh/xbloom-pollinator/internal/link"
 	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
 )
 
@@ -269,5 +273,221 @@ func TestTryReadHidesReplyDataWhenTheSerialIsUnknown(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
+	}
+}
+
+// runUntil is run with a context the test can cancel, as Ctrl-C does, and
+// with the output visible while the command runs.
+func runUntil(ctx context.Context, t link.Transport, out interface{ Write([]byte) (int, error) }, args ...string) int {
+	p := testPace
+	return Run(ctx, args, out, out, Deps{NewTransport: func() link.Transport { return t }, pace: &p})
+}
+
+var tryArgs = []string{"try-read", "--code", "11502", "--machine-empty", "--for", "30ms"}
+
+func cancels(f *fake) (n int) {
+	for _, w := range f.written() {
+		if w == cancelHex {
+			n++
+		}
+	}
+	return n
+}
+
+func TestTryReadCancelsOnAnyStateNotKnownToBeHarmless(t *testing.T) {
+	for name, packet := range map[string][]byte{
+		"no water":            state(0x0C),
+		"no beans":            state(0x0F),
+		"coffee ready":        state(0x24),
+		"unknown state":       state(0x99),
+		"state zero":          state(0x00),
+		"unreadable state":    notify(0x1F57),
+		"joined after a good": slices.Concat(state(0x01), state(0x0F)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := dialMachine(packet)
+			code, out := tryRead(t, f)
+			if code == 0 || cancels(f) != 1 {
+				t.Errorf("exit %d, %d cancels:\n%s", code, cancels(f), out)
+			}
+		})
+	}
+	for _, s := range []byte{0x01, 0x41, 0x25, 0x43} {
+		f := dialMachine(state(s))
+		if code, out := tryRead(t, f); code != 0 || cancels(f) != 0 {
+			t.Errorf("state %#x: exit %d, %d cancels:\n%s", s, code, cancels(f), out)
+		}
+	}
+}
+
+func TestTryReadWriteErrorMayStillHaveSent(t *testing.T) {
+	for name, c := range map[string]struct {
+		reply   [][]byte
+		cancels int
+	}{
+		"and the machine stirs":     {[][]byte{state(0x22)}, 1},
+		"and the machine is silent": {nil, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := dialMachine(c.reply...)
+			f.writeErr = func(frame protocol.Frame) error {
+				if frame.Cmd == tried {
+					return errors.New("stack said no")
+				}
+				return nil
+			}
+			code, out := tryRead(t, f)
+			if code != 1 || cancels(f) != c.cancels {
+				t.Errorf("exit %d, %d cancels:\n%s", code, cancels(f), out)
+			}
+			if !strings.Contains(out, "may have been sent; check the machine") || strings.Contains(out, "not sent") {
+				t.Errorf("wording:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestTryReadCancelThatFails(t *testing.T) {
+	f := dialMachine(state(0x22))
+	f.writeErr = func(frame protocol.Frame) error {
+		if frame.Cmd == 0x9E47 {
+			return errors.New("stack said no")
+		}
+		return nil
+	}
+	code, out := tryRead(t, f)
+	if code != 1 || !strings.Contains(out, "CANCEL COULD NOT BE SENT") || !strings.Contains(out, "may still be armed") {
+		t.Errorf("exit %d:\n%s", code, out)
+	}
+}
+
+func TestTryReadJudgesTheCancel(t *testing.T) {
+	for name, c := range map[string]struct {
+		reply, afterCancel [][]byte
+		armed              bool
+	}{
+		"idle after":    {[][]byte{state(0x1F)}, [][]byte{state(0x01)}, false},
+		"silence after": {[][]byte{state(0x1F)}, nil, true},
+		"still armed":   {[][]byte{state(0x1F)}, [][]byte{state(0x01), state(0x1F)}, true},
+		// An idle already waiting when cancel is sent says nothing about it.
+		"idle queued before": {[][]byte{state(0x1F), state(0x01)}, nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := dialMachine()
+			dial := f.reply
+			f.reply = func(f *fake, frame protocol.Frame) {
+				switch frame.Cmd {
+				case tried:
+					f.send(c.reply...)
+				case 0x9E47:
+					f.send(c.afterCancel...)
+				default:
+					dial(f, frame)
+				}
+			}
+			code, out := tryRead(t, f)
+			if code != 1 || cancels(f) != 1 || strings.Contains(out, "may still be armed") != c.armed {
+				t.Errorf("exit %d, %d cancels, want armed warning %v:\n%s", code, cancels(f), c.armed, out)
+			}
+		})
+	}
+}
+
+// writeLog records how many frames had been written when a text first appeared.
+type writeLog struct {
+	buf  bytes.Buffer // not embedded: its WriteString would bypass Write
+	f    *fake
+	text string
+	at   []string
+}
+
+func (w *writeLog) Write(b []byte) (int, error) {
+	if w.at == nil && strings.Contains(string(b), w.text) {
+		w.at = w.f.written()
+	}
+	return w.buf.Write(b)
+}
+
+func TestTryReadSendsCancelBeforeSayingSo(t *testing.T) {
+	f := dialMachine(state(0x22))
+	out := &writeLog{f: f, text: "!!!"}
+	runUntil(context.Background(), f, out, tryArgs...)
+	if !slices.Contains(out.at, cancelHex) {
+		t.Errorf("at the first warning, written: %v\n%s", out.at, out.buf.String())
+	}
+}
+
+func TestTryReadCtrlC(t *testing.T) {
+	for name, delay := range map[string]time.Duration{"state already waiting": 0, "state just after": 20 * time.Millisecond} {
+		t.Run(name, func(t *testing.T) {
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			f := dialMachine()
+			dial := f.reply
+			f.reply = func(f *fake, frame protocol.Frame) {
+				if frame.Cmd != tried {
+					dial(f, frame)
+					return
+				}
+				if delay == 0 {
+					f.send(state(0x22))
+				} else {
+					time.AfterFunc(delay, func() { f.send(state(0x22)) })
+				}
+				stop()
+			}
+			var out bytes.Buffer
+			code := runUntil(ctx, f, &out, "try-read", "--code", "11502", "--machine-empty", "--for", "10s")
+			if code != 1 || cancels(f) != 1 {
+				t.Errorf("exit %d, %d cancels:\n%s", code, cancels(f), out.String())
+			}
+		})
+	}
+}
+
+// The listening time can run out with a state still waiting to be read. Which
+// of the two is noticed first is chance, so this is tried many times.
+func TestTryReadStateWaitingWhenTimeRunsOut(t *testing.T) {
+	for range 40 {
+		f := dialMachine(state(0x22))
+		code, out := run(t, f, "try-read", "--code", "11502", "--machine-empty", "--for", "1ns")
+		if code != 1 || cancels(f) != 1 {
+			t.Fatalf("exit %d, %d cancels:\n%s", code, cancels(f), out)
+		}
+	}
+}
+
+func TestTryReadLinkLostAfterSending(t *testing.T) {
+	f := dialMachine()
+	dial := f.reply
+	f.reply = func(f *fake, frame protocol.Frame) {
+		if frame.Cmd == tried {
+			f.drop()
+			return
+		}
+		dial(f, frame)
+	}
+	code, out := tryRead(t, f)
+	if code != 1 || !strings.Contains(out, "link was lost") || !strings.Contains(out, "check the machine") || !strings.Contains(out, "summary:") {
+		t.Errorf("exit %d:\n%s", code, out)
+	}
+}
+
+// addressed is a transport that knows the machine's address, as on Linux.
+type addressed struct{ *fake }
+
+func (addressed) PrivateAddress() string { return "AA:BB:CC:11:22:33" }
+
+func TestTryReadWarnsWhenTheAddressIsUnknown(t *testing.T) {
+	const warning = "check replies for it before publishing"
+	reply := notify(0x2CF8, 1, 2)
+	_, out := tryRead(t, dialMachine(reply))
+	w, r := strings.Index(out, warning), strings.Index(out, "rx "+hex.EncodeToString(reply))
+	if w < 0 || r < 0 || w > r {
+		t.Errorf("no warning before the reply:\n%s", out)
+	}
+	var known bytes.Buffer
+	if code := runUntil(context.Background(), addressed{dialMachine(reply)}, &known, tryArgs...); code != 0 || strings.Contains(known.String(), warning) {
+		t.Errorf("exit %d:\n%s", code, known.String())
 	}
 }

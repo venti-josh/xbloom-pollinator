@@ -34,7 +34,9 @@ type redactor struct {
 	// hideUnknown hides the data of all but state and weight notifications,
 	// for when replies may hold a serial number that has not been learned.
 	hideUnknown bool
-	secrets     [][]byte // byte strings learned to be private
+	// addressKnown is set once the machine's Bluetooth address is learned.
+	addressKnown bool
+	secrets      [][]byte // byte strings learned to be private
 }
 
 // rxFrame is one frame of a packet, ready to print.
@@ -211,6 +213,7 @@ func (r *redactor) address(s string) {
 	reversed := slices.Clone(mac)
 	slices.Reverse(reversed)
 	r.secrets = append(r.secrets, mac, reversed)
+	r.addressKnown = true
 }
 
 var (
