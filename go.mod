@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
+	gopkg.in/yaml.v3 v3.0.1
 	tinygo.org/x/bluetooth v0.17.0
 )
 
