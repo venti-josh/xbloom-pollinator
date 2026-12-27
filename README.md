@@ -1,0 +1,417 @@
+# xBloom Pollinator
+
+> **This pours near-boiling water, and it can be started from another room.**
+> Anyone on your home network can open the page and start a brew. Before each
+> one, someone has to look: cup in place, water in the tank, nobody's hands or
+> children near it. If anything looks wrong, stop it at the machine.
+>
+> **It speaks an unofficial protocol.** People worked it out by watching the
+> official app. It has been tried with firmware `V12.0D.500` only. A firmware
+> update can break it, or change what a command does.
+>
+> This project has no connection to xBloom. It comes with no warranty. You use
+> it at your own risk, and that of your machine.
+
+A small program for a Raspberry Pi that stays connected to an xBloom Studio
+coffee machine over Bluetooth. It gives you a page at `http://xbloom.local` for
+your phone or laptop.
+
+**It is new, and most of it has not met a real machine yet.** Please read
+[what has been tried](#what-has-been-tried-on-a-real-machine-and-what-hasnt)
+before you rely on it.
+
+## What it does
+
+- Shows whether the machine is connected and what it is doing.
+- Keeps your recipes: write, change, duplicate and delete them, and go back to
+  any earlier version.
+- Reads a recipe from an xBloom share link.
+- Puts three recipes on the machine's dials A, B and C.
+- Starts a brew from the page, after asking whether cup and water are in place,
+  and cancels one.
+- Lets go of the machine so that the xBloom app can connect, and takes it back.
+- Lets AI agents on your network do most of this too, over
+  [MCP](https://modelcontextprotocol.io).
+
+Your recipes stay on the Pi. It asks xBloom's servers for something only when a
+share link is imported.
+
+## What you need
+
+- An xBloom Studio. To check its firmware, see
+  [Check the machine first](#check-the-machine-first).
+- A Raspberry Pi Zero W or WH, its power supply and a memory card. The program is
+  built for this model's old processor (ARMv6). It has not been tried on any Pi.
+- A place for the Pi within a metre or two of the machine.
+- A Mac or Linux computer with [Go](https://go.dev/dl/) (the version in
+  [go.mod](go.mod) or newer), git, ssh and curl.
+- A home network you trust. **There is no login.** Addresses outside the home
+  network are refused, but everyone inside it can use the page. Never forward a
+  port of your router to the Pi.
+
+Get the code:
+
+```sh
+git clone https://github.com/venti-josh/xbloom-pollinator.git
+cd xbloom-pollinator
+```
+
+## Set up the Pi
+
+Use [Raspberry Pi Imager](https://www.raspberrypi.com/software/) to write the
+memory card.
+
+1. Choose your model, then **Raspberry Pi OS Lite (32-bit)**.
+2. In the customisation step set:
+   - the host name `xbloom`, which makes the address `xbloom.local`;
+   - a user name and a password;
+   - your Wi-Fi, with the right country. The Pi Zero W knows 2.4 GHz only;
+   - your time zone, because the page shows times;
+   - SSH switched on, best with your computer's public key.
+3. Put the card in the Pi, give it power, and wait a few minutes.
+
+Then see whether you can get in. Use the user name you chose:
+
+```sh
+ssh user@xbloom.local
+```
+
+If your user name on the Pi is not the one on your computer, write `user@` in
+front of `xbloom.local` in every command below, or set it in `~/.ssh/config`.
+
+## Check the machine first
+
+`probe` is a small tool for looking at the connection. It has no command that
+starts a brew. The machine takes one Bluetooth connection at a time, so close
+the xBloom app first, or switch Bluetooth off on the phone.
+
+From a Mac near the machine (macOS asks whether the terminal may use Bluetooth):
+
+```sh
+go run ./cmd/probe scan
+go run ./cmd/probe status
+```
+
+`status` should end with "machine state decoded: yes". It also shows the
+firmware. If that is not `V12.0D.500`, nobody here has tried it. Be careful, and
+stay at the machine.
+
+The Pi's own Bluetooth is what counts in the end. To check from there:
+
+```sh
+GOOS=linux GOARCH=arm GOARM=6 CGO_ENABLED=0 go build -o probe-pi ./cmd/probe
+scp probe-pi xbloom.local:
+ssh xbloom.local ./probe-pi status
+ssh -t xbloom.local ./probe-pi hold --for 10m
+```
+
+`hold` stays connected and counts how often the link drops.
+
+`probe` hides the machine's serial number and Bluetooth address, so you can show
+its output to others, unless you add `--show-private`.
+
+## Install it
+
+```sh
+deploy/deploy.sh xbloom.local
+```
+
+The script builds the program, copies it to the Pi and starts it. The first time
+it also makes a user called `pollinator` for it, and sets the Pi to keep its log
+in memory, which spares the memory card. It may ask for your password on the Pi.
+At the end it checks that the new version answers.
+
+Then open <http://xbloom.local>. If your phone does not find that name, use the
+Pi's address, such as `http://192.168.1.20`.
+
+The program starts by itself when the Pi does. It does not need the machine to
+be on: it keeps looking for it.
+
+## Update it
+
+**Never during a brew.** Get the new code and run the same command:
+
+```sh
+git pull
+deploy/deploy.sh xbloom.local
+```
+
+- It asks the page first. If the machine is brewing or has a recipe loaded, it
+  changes nothing.
+- If it can't tell, it also stops. Look at the machine. If it is at rest, run it
+  again with `--unclear-ok`.
+- If the new version does not come up, it puts the previous one back.
+
+When the program stops, it cancels a recipe that is loaded or about to start. A
+brew that is already pouring goes on at the machine.
+
+## Use the page
+
+- **The top** says what the machine is doing. If the page is not sure, it says
+  so. Look at the machine then.
+- **Brew** asks whether cup and water are in place. Only the button after that
+  starts anything. It can take up to 40 seconds to begin.
+- **Cancel** is there whenever something is loaded or brewing, or might be. If you
+  are next to the machine, stop it there instead.
+- **New recipe** starts an empty recipe, or reads one from a share link. Check an
+  imported recipe before you brew it: some of its values are our reading of
+  xBloom's format.
+- **History**, on a recipe's page, has its earlier versions. Deleted recipes can
+  be brought back.
+
+### The three dials
+
+The machine keeps one recipe for each of its dials A, B and C, and you can brew
+those at the machine without the Pi. The program always writes all three
+together. Others found that the machine hangs, showing RETRY, when it gets only
+one or two. So when you change one dial, the other two are written again as they
+were.
+
+The machine can't tell the Pi what is on the dials. The page shows what the Pi
+wrote last. If you change the dials with the xBloom app, the page does not know.
+**Write all three** puts that right.
+
+Writing the dials never starts a brew.
+
+### Give the machine to the xBloom app, and take it back
+
+The machine takes one connection, so the app can't connect while the Pi holds it.
+
+1. Press **Let the xBloom app connect** on the page.
+2. Use the app.
+3. Close the app, or switch Bluetooth off on the phone.
+4. Press **Take it back** on the page.
+
+If you forget the last step, the Pi takes the machine back after two hours. You
+can change that time in the settings on the page.
+
+## Connect an agent
+
+For Claude Code:
+
+```sh
+claude mcp add --transport http xbloom http://xbloom.local/mcp
+```
+
+Other MCP clients that can use an HTTP address need the same one. The client has
+to be on your home network.
+
+Agents may:
+
+- see what the machine is doing and what was last written to the dials;
+- list, read, write and delete recipes, and read share links. What they change is
+  marked in the history, and you can undo it on the page;
+- write the three dials;
+- cancel a brew;
+- start a brew. The agent has to state that a person has just checked cup and
+  water. **The program can't know whether that is true.** An agent also has to
+  ask for the machine's status before a brew, and again after each one.
+
+To forbid agents to start a brew, switch off **Agents may start a brew** in the
+settings on the page. It is on at first. Agents can't change it. They also can't
+give the machine to the xBloom app or take it back.
+
+## Your recipes
+
+They are on the Pi in `/var/lib/pollinator/recipes`: one text file for each, in
+a folder that is also a git repository with the history. The settings, and what
+was written to the dials, are in `/var/lib/pollinator/state.json`.
+
+### Back them up
+
+Once, let your user on the Pi read the folder:
+
+```sh
+ssh -t xbloom.local 'sudo usermod -aG pollinator "$USER"'
+```
+
+After that, this makes a copy on your computer, history included:
+
+```sh
+ssh xbloom.local tar -C /var/lib/pollinator -czf - recipes > xbloom-recipes.tar.gz
+```
+
+To put a copy back, for example on a new Pi where the program is installed:
+
+```sh
+scp xbloom-recipes.tar.gz xbloom.local:
+ssh -t xbloom.local
+# and then on the Pi, when the machine is not brewing:
+sudo systemctl stop pollinator
+sudo mv /var/lib/pollinator/recipes /var/lib/pollinator/recipes.old
+sudo -u pollinator tar -C /var/lib/pollinator -xzf - < xbloom-recipes.tar.gz
+sudo systemctl start pollinator
+```
+
+### Edit them by hand
+
+You can change the files while the program runs. Do it as the user `pollinator`,
+so that the program can still write them:
+
+```sh
+sudo -u pollinator nano /var/lib/pollinator/recipes/morning.yaml
+```
+
+```yaml
+name: Morning
+notes: A little finer in winter.
+dose: 15        # grams, 1 to 18
+grind: 60       # 1 to 80, or 0 for coffee that is already ground
+rpm: 120        # 60 to 120, in steps of 10
+pours:          # at least two
+  - volume: 50  # ml
+    temp: 92    # °C, 40 to 95
+    pattern: spiral   # spiral, ring or center
+    agitate: true     # with spiral only
+    pause: 30   # seconds after the pour
+    flow: 3.0   # ml per second, 3.0 to 3.5
+  - volume: 190
+    temp: 90
+    pattern: spiral
+    agitate: false
+    pause: 0
+    flow: 3.0
+```
+
+A file name is made of small letters, digits and hyphens, and ends in `.yaml`.
+The page shows what is wrong with a file that it can't use. The history takes
+your change in the next time a recipe is saved or deleted in the program.
+
+## After a firmware update
+
+The xBloom app may offer new firmware for the machine. If you rely on this
+program, wait with that. After an update:
+
+1. Take the water and the beans out of the machine. Stay next to it.
+2. Stop the program with `ssh -t xbloom.local sudo systemctl stop pollinator`,
+   and look at the connection with `probe status`, as
+   [above](#check-the-machine-first).
+3. Run `probe load-example`. It loads a recipe and does not start it. The machine
+   should show that a recipe is loaded. Then run `probe cancel`.
+4. If all of that works, start the program again with
+   `ssh -t xbloom.local sudo systemctl start pollinator`, and stay at the machine
+   for the first brew and for the first time you write the dials.
+
+If any of it fails, use the xBloom app, and please open an issue with the output
+of `probe`.
+
+## When something is wrong
+
+**If the machine does something you don't want, stop it at the machine.** Don't
+look for the page first.
+
+- **The page does not open.** Try the Pi's address in place of the name. Look
+  whether the program runs: `ssh xbloom.local systemctl status pollinator`.
+- **"Machine off or asleep", but it is on.** Close the xBloom app on every phone
+  and tablet: one of them may hold the connection. Switch the machine off and on.
+  Then restart the program:
+  `ssh -t xbloom.local sudo systemctl restart pollinator`.
+- **"Bluetooth is stuck".** The program ends and starts again by itself. If it
+  happens over and over, restart the Pi with `ssh -t xbloom.local sudo reboot`.
+- **The Pi has no Bluetooth.** `ssh xbloom.local bluetoothctl show` should say
+  "Powered: yes".
+- **The machine shows RETRY.** It did not get all three dials. Switch it off and
+  on, then use **Write all three** on the page.
+- **The log.** It says when the link comes and goes, and why something failed:
+
+  ```sh
+  ssh xbloom.local journalctl -u pollinator -n 100
+  ```
+
+  It holds no Bluetooth or network addresses. A recipe's file name can be in it.
+  It is gone when the Pi restarts. To keep it, see the note in
+  `/etc/systemd/journald.conf.d/pollinator.conf` on the Pi.
+- **The version.** <http://xbloom.local/api/version> shows which one runs.
+
+## Try it without a machine
+
+```sh
+go run ./cmd/demo
+```
+
+This opens the same page at <http://127.0.0.1:8080> with a pretend machine and
+made-up recipes. It uses no Bluetooth and keeps nothing. `--state` starts it in
+another situation, such as `--state brewing` or `--state off`. `--help` lists
+them.
+
+## What has been tried on a real machine, and what hasn't
+
+Tried on one xBloom Studio with firmware `V12.0D.500`, **from a Mac**, with
+`probe`. The program:
+
+- connected;
+- read the machine's status;
+- loaded a recipe and cancelled it, without brewing;
+- held the link for two and a half minutes.
+
+Not tried on a real machine:
+
+- **a brew**, whether started from the page or by an agent, and cancelling one
+  that pours;
+- **writing the dials**;
+- **anything on a Raspberry Pi**: Bluetooth, the service, the install script,
+  memory use, and how it holds up over days;
+- giving the machine to the xBloom app and taking it back.
+
+These parts have been tested only against a pretend machine, which is written
+from what others found out and from our own recordings. A real one can behave
+differently. Stay at the machine the first time you do any of them.
+
+### Known limits
+
+- **Anyone on your network can use the page**: guests, children, and any device
+  on the Wi-Fi.
+- **After a restart in the middle of a brew**, the program has forgotten which
+  brew it was. It knows only what the machine then says about itself.
+- **A brew that is started at the machine** shows only as the machine's status.
+  The program does not know which recipe it is.
+- **A recipe that someone loaded by hand** may not be noticed. Then the program
+  gives the machine to the xBloom app although a recipe is loaded.
+- **The dials can't be read back.** The page shows what the Pi wrote last, which
+  can be out of date.
+- **If the link drops during a brew**, the program can't see or stop it. It never
+  repeats a start.
+
+## How it's built
+
+One Go program, no database and no frontend build.
+
+| Folder | What is in it |
+|--------|---------------|
+| `cmd/pollinator` | the program for the Pi |
+| `cmd/demo`, `cmd/probe` | the page with a pretend machine; the tool for looking at the connection |
+| `internal/app` | puts the parts together, starts and stops them |
+| `internal/core` | the rules: what may start a brew, what is on the dials |
+| `internal/link` | holds the one Bluetooth connection, through BlueZ on the Pi |
+| `internal/protocol` | turns recipes and commands into bytes, and back |
+| `internal/recipe`, `internal/library` | the recipe format, and the files with their history |
+| `internal/share` | reads xBloom's share links |
+| `internal/web`, `internal/mcp` | the page, and the server for agents |
+| `internal/fakemachine` | the pretend machine for tests and the demo |
+| `deploy` | the install script and its test, and the systemd unit |
+
+Tests:
+
+```sh
+go test ./...
+bash deploy/deploy_test.sh
+```
+
+No test uses Bluetooth.
+
+The service runs as its own user without administrator rights. BlueZ's D-Bus
+policy, [`bluetooth.conf`](https://github.com/bluez/bluez/blob/master/src/bluetooth.conf),
+lets every user talk to it. Debian 12's copy also names the group `bluetooth`,
+so the service is in that group as well.
+
+## Sources and licence
+
+[docs/protocol.md](docs/protocol.md) describes the protocol, and names a source
+for every fact. Most of it comes from two projects that worked it out first:
+[xbloom-ble](https://github.com/Janczykkkko/xbloom-ble) and
+[xbloom-api-doc](https://github.com/matthewnitschke/xbloom-api-doc), which also
+passes on findings of [PyBloom](https://github.com/fhenwood/PyBloom). Thank you.
+The code here is our own.
+
+[MIT licence](LICENSE). xBloom is a name of its owner, used here only to say
+which machine this is for.
