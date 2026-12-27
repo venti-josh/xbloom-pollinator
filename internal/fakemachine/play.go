@@ -8,7 +8,7 @@ import (
 const tick = 100 * time.Millisecond
 
 // Run brings the machine to life until ctx ends: weights stream ten times a
-// second while the link is up, and a brew goes through grinding, pouring and
+// second while the link is up, Behavior.SessionLoading is followed, and a brew goes through grinding, pouring and
 // ready to idle by itself, in Behavior.BrewTime. Without Run nothing happens
 // unless a frame arrives or SetState or Weigh is called.
 func (m *Machine) Run(ctx context.Context) {
@@ -54,6 +54,15 @@ func (m *Machine) play() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	defer m.flush()
+
+	for len(m.unasked) > 0 && !m.clock.Now().Before(m.unasked[0].at) {
+		code := m.idle()
+		if m.unasked[0].loading {
+			code = loading
+		}
+		m.send(machineState, 0xC1, code, 0, 0, 0)
+		m.unasked = m.unasked[1:]
+	}
 
 	grind, total := m.schedule()
 	since := m.clock.Now().Sub(m.brewSince)

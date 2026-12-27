@@ -924,3 +924,35 @@ func TestCancelWhileTheMachineReportsAProblem(t *testing.T) {
 		}
 	})
 }
+
+// The Loading and the resting state that follow a session start come at any
+// moment of a brew. Whatever that does to it, it brews once or not at all, and
+// Brew says which.
+func TestBrewWhileTheMachineShowsLoading(t *testing.T) {
+	for _, waits := range []bool{false, true} {
+		for _, second := range []bool{false, true} { // on this connection
+			for rest := 2250 * time.Millisecond; rest < 15*time.Second; rest += 400 * time.Millisecond {
+				connected(t, func(r *rig) {
+					before := 0
+					if second {
+						r.brewedUnplayed()
+						before = 1
+					}
+					r.set(func(b *fakemachine.Behavior) { b.CommitWaits = waits })
+					r.echoes(rest-950*time.Millisecond, rest)
+					err := r.brew("one").wait()
+					all := r.codes(0)
+					commits, starts, brews := count(all, cmdCommit)-before, count(all, cmdStart), r.m.Starts()-before
+					if commits > 1 || starts > 1 || brews > 1 || (err == nil) != (brews == 1) {
+						t.Errorf("waits %v, second %v, rest after %v: %d commits, %d starts, %d brews, %v", waits, second, rest, commits, starts, brews, err)
+					}
+					// Measured at up to 2.3 s. From 3.3 s on, when the recipe goes
+					// out, the brew of a machine that waits for start is cancelled.
+					if rest < 3300*time.Millisecond && err != nil {
+						t.Errorf("lost: %v", err)
+					}
+				})
+			}
+		}
+	}
+}

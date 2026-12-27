@@ -177,9 +177,11 @@ type presetWrite struct {
 
 // claim is called right before frames are sent, and after every write to the
 // memory card, which can take seconds: someone may have used the machine
-// meanwhile. The machine must be in the given state, on the same link. From here
-// to yield Cancel is refused.
+// meanwhile. The machine must be in the given state, on the same link. If it
+// shows Loading, claim waits for that to end first. From here to yield Cancel is
+// refused.
 func (w *presetWrite) claim(want protocol.State) error {
+	w.awaitLoaded()
 	w.s.mu.Lock()
 	defer w.s.mu.Unlock()
 	if w.o.ctx.Err() != nil {
@@ -188,7 +190,11 @@ func (w *presetWrite) claim(want protocol.State) error {
 	if !w.s.sameLink(w.link) {
 		return link.ErrLinkLost
 	}
-	if w.s.owner.Status().Machine.State != want {
+	switch w.s.owner.Status().Machine.State {
+	case want:
+	case protocol.Loading:
+		return errStillLoading
+	default:
 		return errByHand
 	}
 	w.o.sending = true
@@ -200,6 +206,43 @@ func (w *presetWrite) yield() {
 	defer w.s.mu.Unlock()
 	w.o.sending = false
 }
+
+// awaitLoaded waits while the machine shows Loading, for loadWait at most, and
+// sends nothing. A real machine shows it for about a second after a session
+// start, by itself (docs/protocol.md, "Machine states"). The owner hides that
+// only until a recipe has been sent on the connection. Cancel is allowed
+// meanwhile, and ends the wait of a write that it ends.
+func (w *presetWrite) awaitLoaded() {
+	loading := func(st link.Status) bool {
+		return st.Link == link.Connected && st.Machine.State == protocol.Loading
+	}
+	if !loading(w.s.owner.Status()) {
+		return
+	}
+	w.yield()
+	limit := w.s.clock.NewTimer(loadWait)
+	defer limit.Stop()
+	cancelled := w.o.ctx.Done()
+	if w.o.ctx.Err() != nil {
+		cancelled = nil // restore still has to wait
+	}
+	updates, unsubscribe := w.s.owner.Subscribe()
+	defer unsubscribe()
+	for {
+		select {
+		case st, open := <-updates:
+			if !open || !loading(st) {
+				return
+			}
+		case <-limit.C():
+			return
+		case <-cancelled:
+			return
+		}
+	}
+}
+
+var errStillLoading = ErrNotReady.saying("The machine did not come to rest in time, so the recipes on the dial were not changed. Try again in a moment.")
 
 var errByHand = ErrNotReady.saying("Someone used the machine just now, so the recipes on the dial were not changed. Try again when it is at rest.")
 
@@ -302,11 +345,13 @@ func (w *presetWrite) presets(frames [][]byte) error {
 }
 
 // restore puts the mode back, and reports whether that is known to have worked.
-// It sends nothing to a machine that someone has begun to use.
+// It sends nothing to a machine that someone has begun to use, and waits for one
+// that shows Loading.
 func (w *presetWrite) restore() bool {
 	if !w.auto {
 		return true
 	}
+	w.awaitLoaded()
 	switch w.s.owner.Status().Machine.State {
 	case protocol.Idle, protocol.AutoSelector, protocol.SavingPresets, protocol.PresetsSaved:
 	default:

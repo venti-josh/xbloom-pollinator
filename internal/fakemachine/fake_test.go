@@ -617,3 +617,44 @@ func TestClock(t *testing.T) {
 		t.Errorf("now = %v", got)
 	}
 }
+
+func TestSessionLoading(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clock := fakemachine.NewClock(start, synctest.Wait)
+		r := &rig{t, clock, fakemachine.New(clock, t.Errorf)}
+		r.connect()
+		ctx, cancel := context.WithCancel(context.Background())
+		played := make(chan struct{})
+		go func() { r.m.Run(ctx); close(played) }()
+		defer func() { cancel(); <-played }()
+		synctest.Wait()
+
+		r.write(protocol.SessionStart())
+		clock.Advance(5 * time.Second)
+		r.wantStates("") // only if asked for
+
+		r.m.Set(func(b *fakemachine.Behavior) { b.SessionLoading = true })
+		r.write(protocol.SessionStart())
+		clock.Advance(1200 * time.Millisecond)
+		r.wantStates("")
+		clock.Advance(200 * time.Millisecond)
+		r.wantStates("1d")
+		clock.Advance(800 * time.Millisecond)
+		r.wantStates("")
+		clock.Advance(200 * time.Millisecond)
+		r.wantStates("01")
+
+		r.m.Set(func(b *fakemachine.Behavior) { b.LoadingAfter, b.RestAfter = 3*time.Second, 4*time.Second })
+		r.write(protocol.SessionStart())
+		clock.Advance(2900 * time.Millisecond)
+		r.wantStates("")
+		clock.Advance(1200 * time.Millisecond)
+		r.wantStates("1d 01")
+
+		r.write(protocol.SessionStart()) // a lost link takes them with it
+		r.m.DropLink()
+		r.connect()
+		clock.Advance(5 * time.Second)
+		r.wantStates("")
+	})
+}

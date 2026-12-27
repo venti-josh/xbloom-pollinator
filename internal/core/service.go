@@ -32,6 +32,7 @@ const (
 	cancelWait = 5 * time.Second
 	modeWait   = 5 * time.Second
 	saveWait   = 10 * time.Second // for the presets to be stored
+	loadWait   = 3 * time.Second  // for a Loading that follows a session start to end
 )
 
 // ownerAuthor is the one author who is not an agent.

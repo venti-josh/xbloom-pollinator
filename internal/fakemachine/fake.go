@@ -18,6 +18,7 @@ package fakemachine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -57,22 +58,27 @@ const (
 
 // State codes.
 const (
-	idle      = 0x01
-	noWater   = 0x0C
-	noBeans   = 0x0F
-	pouring   = 0x10
-	loading   = 0x1D
-	confirm   = 0x1E
-	armed     = 0x1F
-	starting  = 0x22
-	pouringB  = 0x23
-	ready     = 0x24
-	saved     = 0x25
-	pouringC  = 0x3B
-	autoIdle  = 0x41
-	saving    = 0x43
-	settle    = 2 * time.Second // after the handshake, before a load arms
-	brewTime  = 30 * time.Second
+	idle     = 0x01
+	noWater  = 0x0C
+	noBeans  = 0x0F
+	pouring  = 0x10
+	loading  = 0x1D
+	confirm  = 0x1E
+	armed    = 0x1F
+	starting = 0x22
+	pouringB = 0x23
+	ready    = 0x24
+	saved    = 0x25
+	pouringC = 0x3B
+	autoIdle = 0x41
+	saving   = 0x43
+	settle   = 2 * time.Second // after the handshake, before a load arms
+	brewTime = 30 * time.Second
+
+	// After a session start; see Behavior.SessionLoading.
+	loadingAfter = 1300 * time.Millisecond
+	restAfter    = 2250 * time.Millisecond
+
 	maxGrind  = 80
 	noGrind   = 0xFE
 	fullPour  = 127
@@ -99,8 +105,25 @@ type Behavior struct {
 	Mute          bool // nothing is sent at all
 	Joined        bool // the answers to a frame come in one packet
 
+	// SessionLoading makes a session start show 0x1D for a moment, although
+	// nothing is loading, and then the resting state, as a real machine was seen
+	// to do after connecting. That a session start alone causes it, on a
+	// connection that is already there, has not been measured. It needs Run, and
+	// comes at Run's next tick. LoadingAfter and RestAfter are counted from the
+	// session start; zero is 1.3 s and 2.25 s. The two are only reports: what the
+	// machine is doing goes on, and the resting state is sent even if a recipe
+	// has been loaded meanwhile, which is a guess and the hardest on the caller.
+	SessionLoading          bool
+	LoadingAfter, RestAfter time.Duration
+
 	// BrewTime is how long a brew takes when Run plays it. Zero is 30 s.
 	BrewTime time.Duration
+}
+
+// report is a state to be reported at a time.
+type report struct {
+	at      time.Time
+	loading bool // otherwise the resting state
 }
 
 // Received is a frame the machine got.
@@ -128,6 +151,7 @@ type Machine struct {
 	dropAfter int
 	failWrite bool
 	outbox    [][]byte
+	unasked   []report // what Behavior.SessionLoading has yet to send
 
 	state     byte
 	auto      bool
@@ -374,7 +398,7 @@ func (m *Machine) wake() {
 func (m *Machine) drop() {
 	if m.connected {
 		m.connected = false
-		m.incoming = [3][]byte{}
+		m.incoming, m.unasked = [3][]byte{}, nil
 		m.stream.Close()
 	}
 }
@@ -468,6 +492,13 @@ func (m *Machine) handle(f protocol.Frame, raw []byte) error {
 			return badPayload
 		}
 		m.ack(f.Cmd)
+		if m.behavior.SessionLoading {
+			now := m.clock.Now()
+			m.unasked = []report{
+				{now.Add(cmp.Or(m.behavior.LoadingAfter, loadingAfter)), true},
+				{now.Add(cmp.Or(m.behavior.RestAfter, restAfter)), false},
+			}
+		}
 
 	case statusQuery:
 		if !bytes.Equal(p, one) {

@@ -251,6 +251,16 @@ func (r *rig) boot() {
 	synctest.Wait()
 }
 
+// play brings the machine to life until the service is stopped.
+func (r *rig) play() {
+	ctx, cancel := context.WithCancel(context.Background())
+	played := make(chan struct{})
+	go func() { r.m.Run(ctx); close(played) }()
+	stop := r.stop
+	r.stop = func() { stop(); cancel(); <-played }
+	synctest.Wait()
+}
+
 func (r *rig) connect() {
 	r.Helper()
 	r.clock.Advance(3 * time.Second)

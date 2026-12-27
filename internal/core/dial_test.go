@@ -507,3 +507,118 @@ func TestStaleIsWrittenAfterAHalfFailedSave(t *testing.T) {
 		}
 	})
 }
+
+// echoes has the machine show Loading after every session start, as the real one
+// may, and runs it.
+func (r *rig) echoes(loadingAfter, restAfter time.Duration) {
+	r.set(func(b *fakemachine.Behavior) {
+		b.SessionLoading, b.LoadingAfter, b.RestAfter = true, loadingAfter, restAfter
+	})
+	r.play()
+}
+
+// brewed brews once and waits until the cup is lifted. From then on the owner
+// shows an unasked Loading on this connection.
+func (r *rig) brewed() {
+	r.Helper()
+	r.brew("one").want(nil)
+	r.clock.Advance(time.Minute)
+	r.wantOutcome(Done)
+	r.wantState(protocol.AutoSelector)
+}
+
+func TestPutOnDialWhileTheMachineShowsLoading(t *testing.T) {
+	for _, brewed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("brewed before %v", brewed), func(t *testing.T) {
+			connected(t, func(r *rig) {
+				r.echoes(0, 0)
+				if brewed {
+					r.brewed()
+				}
+				for range 3 {
+					before := len(r.m.Frames())
+					r.put("one", "two", "three").want(nil)
+					r.wantPresets("one", "two", "three")
+					r.wantDial(false, "one", "two", "three")
+					if !r.m.Auto() {
+						t.Fatal("left in Pro mode")
+					}
+					frames := r.m.Frames()[before:]
+					if gap := frames[2].At.Sub(frames[0].At); brewed && gap < 2250*time.Millisecond {
+						t.Fatalf("a preset was sent %v after the session start, while Loading was shown", gap)
+					}
+				}
+				// A brew right after it.
+				commits := count(r.codes(0), cmdCommit)
+				r.brew("two").want(nil)
+				if n := count(r.codes(0), cmdCommit); n != commits+1 || r.m.Starts() != n {
+					t.Fatalf("%d commits, %d brews", n, r.m.Starts())
+				}
+			})
+		})
+	}
+	// It comes while the file is being written.
+	connected(t, func(r *rig) {
+		r.brewedUnplayed()
+		r.echoes(1600*time.Millisecond, 2600*time.Millisecond)
+		held, release := r.holdWrite(2)
+		c := r.put("one", "two", "three")
+		r.until(held, time.Minute)
+		r.clock.Advance(500 * time.Millisecond)
+		r.wantState(protocol.Loading)
+		release()
+		c.want(nil)
+		r.wantDial(false, "one", "two", "three")
+	})
+}
+
+// brewedUnplayed is brewed on a machine that nothing runs yet.
+func (r *rig) brewedUnplayed() {
+	r.Helper()
+	r.brew("one").want(nil)
+	r.setState(0x24)
+	r.setState(0x41)
+}
+
+func TestLoadingThatDoesNotEnd(t *testing.T) {
+	for _, rest := range []time.Duration{6 * time.Second, time.Hour} {
+		t.Run(rest.String(), func(t *testing.T) {
+			connected(t, func(r *rig) {
+				r.brewedUnplayed()
+				r.echoes(0, rest)
+				c := r.put("one", "two", "three")
+				c.want(ErrNotReady)
+				if text := c.err.Error(); strings.Contains(text, "Someone") || strings.Contains(text, "Pro mode") == r.m.Auto() {
+					t.Fatalf("in Auto mode %v, message = %q", r.m.Auto(), text)
+				}
+				if want := rest < time.Minute; r.m.Auto() != want {
+					t.Fatalf("in Auto mode %v, want %v", r.m.Auto(), want)
+				}
+				if n := count(r.codes(0), cmdPreset); n != 0 {
+					t.Fatalf("%d presets sent", n)
+				}
+				r.wantDial(false, "", "", "")
+			})
+		})
+	}
+}
+
+func TestCancelWhileLoadingIsWaitedFor(t *testing.T) {
+	connected(t, func(r *rig) {
+		r.brewedUnplayed()
+		r.echoes(0, 3*time.Second)
+		c := r.put("one", "two", "three")
+		r.clock.Advance(2 * time.Second)
+		r.wantState(protocol.Loading)
+		if !c.running() {
+			t.Fatalf("over already: %v", c.err)
+		}
+		r.cancel().want(nil)
+		c.want(ErrCancelled)
+		r.wantSent(1, 0, 1)
+		if n := count(r.codes(0), cmdPreset); n != 0 || !r.m.Auto() {
+			t.Fatalf("%d presets sent, in Auto mode %v", n, r.m.Auto())
+		}
+		r.wantDial(false, "", "", "")
+	})
+}
