@@ -130,7 +130,8 @@ const lostFor = 30 * time.Minute
 
 // outOfReach reports whether the link is down and the machine may be pouring
 // unseen: after a brew that lost the link, whoever began it, or with a recipe
-// loaded, which the core takes back itself.
+// loaded. The core ends that doubt when the machine is back and reports that it
+// is done or rests.
 func (x look) outOfReach() bool {
 	if x.link.Link == link.Connected {
 		return false
@@ -196,10 +197,11 @@ func (x look) inTheWay() string {
 	if x.starting || running && (x.loaded || a.Detail == "") {
 		return "A brew is being started."
 	}
-	if x.pouring && x.lately() {
+	state := x.link.Machine.State
+	if x.pouring && x.lately() && state != protocol.Armed && state != protocol.Loading {
 		return "The link dropped while the machine was brewing, so it may still be pouring. cancel_brew stops it, or the person stops it at the machine."
 	}
-	switch x.link.Machine.State {
+	switch state {
 	case protocol.Idle, protocol.AutoSelector:
 	case protocol.Armed:
 		return "A recipe is loaded, and brews if somebody presses the button on the machine. cancel_brew clears it."

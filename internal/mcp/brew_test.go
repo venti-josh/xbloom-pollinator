@@ -159,6 +159,21 @@ func TestStatusDuringAStart(t *testing.T) {
 	})
 }
 
+func TestABrewAtTheMachineDuringAStart(t *testing.T) {
+	kitchen(t, func(r *rig) {
+		a := r.agent("claude")
+		defer a.Close()
+		p := a.begin("start_brew", r.brewArgs("one"))
+		r.clock.Advance(time.Second)
+		r.setState(0x22)
+		p.fails("Somebody started a brew at the machine, so this one was not started.")
+		r.wantBrews(0)
+		if st := a.status(); st.CanStartBrew || st.MachineState != "brewing" || st.LastActivity.Outcome != "refused" {
+			t.Errorf("status = %+v, %+v", st, st.LastActivity)
+		}
+	})
+}
+
 func TestCancelDuringAStart(t *testing.T) {
 	for stage := range stages {
 		t.Run(stage, func(t *testing.T) {
@@ -346,6 +361,8 @@ func TestStatusOfEachState(t *testing.T) {
 		"pouring, silent":   {look{allowed: true, pouring: true, activity: lost, link: link.Status{Link: link.Connected}}, "unknown", "so it may still be pouring"},
 		"brews on":          {look{allowed: true, pouring: true, activity: lost, link: link.Status{Link: link.Connected, Machine: protocol.Event{State: protocol.Brewing}}}, "brewing", "is brewing"},
 		"back a day later":  {look{allowed: true, pouring: true, now: began.Add(24 * time.Hour), lost: began, activity: lost, link: idle}, "idle", "rest for half a minute"},
+		"armed, was lost":   {look{allowed: true, pouring: true, activity: lost, link: link.Status{Link: link.Connected, Machine: protocol.Event{State: protocol.Armed}}}, "recipe loaded", "A recipe is loaded"},
+		"loads, was lost":   {look{allowed: true, pouring: true, activity: lost, link: link.Status{Link: link.Connected, Machine: protocol.Event{State: protocol.Loading}}}, "loading a recipe", "A recipe is being loaded"},
 		"dials are written": {look{allowed: true, activity: core.Activity{Kind: core.KindDial}, link: idle}, "idle", "written to the dials"},
 	} {
 		got := c.x.view()
