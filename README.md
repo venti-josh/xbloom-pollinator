@@ -117,9 +117,8 @@ deploy/deploy.sh xbloom.local
 ```
 
 The script builds the program, copies it to the Pi and starts it. The first time
-it also makes a user called `pollinator` for it, and sets the Pi to keep its log
-in memory, which spares the memory card. It may ask for your password on the Pi.
-At the end it checks that the new version answers.
+it also makes a user called `pollinator` for it. It may ask for your password on
+the Pi. At the end it checks that the new version answers.
 
 Then open <http://xbloom.local>. If your phone does not find that name, use the
 Pi's address, such as `http://192.168.1.20`.
@@ -140,7 +139,10 @@ deploy/deploy.sh xbloom.local
   changes nothing.
 - If it can't tell, it also stops. Look at the machine. If it is at rest, run it
   again with `--unclear-ok`.
-- If the new version does not come up, it puts the previous one back.
+- If the new version does not come up, or crashes within a few seconds, it puts
+  the previous one back.
+- If the connection to the Pi drops, the Pi finishes by itself. Look at
+  <http://xbloom.local/api/version> a few minutes later.
 
 When the program stops, it cancels a recipe that is loaded or about to start. A
 brew that is already pouring goes on at the machine.
@@ -238,7 +240,7 @@ scp xbloom-recipes.tar.gz xbloom.local:
 ssh -t xbloom.local
 # and then on the Pi, when the machine is not brewing:
 sudo systemctl stop pollinator
-sudo mv /var/lib/pollinator/recipes /var/lib/pollinator/recipes.old
+sudo mv /var/lib/pollinator/recipes "/var/lib/pollinator/recipes.$(date +%Y%m%d-%H%M%S)"
 sudo -u pollinator tar -C /var/lib/pollinator -xzf - < xbloom-recipes.tar.gz
 sudo systemctl start pollinator
 ```
@@ -283,17 +285,17 @@ The xBloom app may offer new firmware for the machine. If you rely on this
 program, wait with that. After an update:
 
 1. Take the water and the beans out of the machine. Stay next to it.
-2. Stop the program with `ssh -t xbloom.local sudo systemctl stop pollinator`,
-   and look at the connection with `probe status`, as
-   [above](#check-the-machine-first).
+2. Switch the program off, so that it also stays off when the Pi restarts:
+   `ssh -t xbloom.local sudo systemctl disable --now pollinator`. Then look at
+   the connection with `probe status`, as [above](#check-the-machine-first).
 3. Run `probe load-example`. It loads a recipe and does not start it. The machine
    should show that a recipe is loaded. Then run `probe cancel`.
-4. If all of that works, start the program again with
-   `ssh -t xbloom.local sudo systemctl start pollinator`, and stay at the machine
-   for the first brew and for the first time you write the dials.
+4. If all of that works, switch the program on again with
+   `ssh -t xbloom.local sudo systemctl enable --now pollinator`, and stay at the
+   machine for the first brew and for the first time you write the dials.
 
-If any of it fails, use the xBloom app, and please open an issue with the output
-of `probe`.
+If any of it fails, leave the program off and use the xBloom app. Please open an
+issue with the output of `probe`.
 
 ## When something is wrong
 
@@ -309,7 +311,10 @@ look for the page first.
 - **"Bluetooth is stuck".** The program ends and starts again by itself. If it
   happens over and over, restart the Pi with `ssh -t xbloom.local sudo reboot`.
 - **The Pi has no Bluetooth.** `ssh xbloom.local bluetoothctl show` should say
-  "Powered: yes".
+  "Powered: yes". If it says "no", run
+  `ssh -t xbloom.local sudo rfkill unblock bluetooth` and then
+  `ssh xbloom.local bluetoothctl power on`. If it finds no controller, restart the
+  Pi.
 - **The machine shows RETRY.** It did not get all three dials. Switch it off and
   on, then use **Write all three** on the page.
 - **The log.** It says when the link comes and goes, and why something failed:
@@ -319,8 +324,10 @@ look for the page first.
   ```
 
   It holds no Bluetooth or network addresses. A recipe's file name can be in it.
-  It is gone when the Pi restarts. To keep it, see the note in
-  `/etc/systemd/journald.conf.d/pollinator.conf` on the Pi.
+  Current Raspberry Pi OS keeps logs in memory, so they are gone when the Pi
+  restarts. To keep them, run `sudo raspi-config` on the Pi and choose
+  **Persistent** under Advanced Options, Logging. Older releases may write logs to
+  the memory card already.
 - **The version.** <http://xbloom.local/api/version> shows which one runs.
 
 ## Try it without a machine
