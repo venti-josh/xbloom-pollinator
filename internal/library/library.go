@@ -1,0 +1,805 @@
+// Package library keeps the recipes as YAML files, one for each, in a directory
+// that is also a git repository, so that no version is lost.
+//
+// The files are the truth and history is a record of them: List and Get never
+// touch the repository. It is written for a computer whose power can be cut at
+// any moment. A file is replaced by renaming a synced copy over it, and a
+// commit's objects are synced before the branch is moved to it, the same way.
+// The library therefore makes its commits itself rather than through go-git's
+// worktree, which syncs nothing and rewrites references in place. It reads no
+// git configuration but the repository's own.
+//
+// If the repository is damaged all the same, reading recipes still works and
+// History says what is wrong. The next change renames .git to
+// .git.damaged-<date>-<time>, never deleting it, and starts a new repository
+// from the files as they are.
+package library
+
+import (
+	"bytes"
+	"cmp"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unicode"
+
+	git "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/format/index"
+	"github.com/go-git/go-git/v5/plumbing/object"
+
+	"github.com/venti-josh/xbloom-pollinator/internal/recipe"
+)
+
+var (
+	// ErrNotFound is returned for a recipe, or a version of one, that is not
+	// there.
+	ErrNotFound = errors.New("recipe not found")
+	// ErrBadID is returned for text that cannot be a recipe's ID.
+	ErrBadID = errors.New("not a recipe ID")
+)
+
+// Entry is one recipe file.
+type Entry struct {
+	Recipe     recipe.Recipe // only the ID is set if the file does not parse
+	Problems   []recipe.FieldError
+	ParseError string
+}
+
+// Version is what a recipe held after one commit.
+type Version struct {
+	Hash    string
+	When    time.Time
+	Author  string // "owner" or "agent:<client name>"
+	Message string
+}
+
+// Library is the recipes in one directory. Its methods are safe for concurrent
+// use; only one Library should write to a directory.
+type Library struct {
+	dir string
+	mu  sync.Mutex // held to change anything and to read the repository
+}
+
+const (
+	owner       = "owner"
+	agentPrefix = "agent:"
+	extension   = ".yaml"
+	maxID       = 64
+	maxSlug     = maxID - 8 // room for "-2" and up
+	maxAgent    = 64        // characters of an agent's name
+)
+
+var idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+func validID(id string) bool { return len(id) <= maxID && idPattern.MatchString(id) }
+
+// Open returns the library in dir, creating the directory and its repository if
+// they are missing.
+func Open(dir string) (*Library, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("open recipe library: %w", err)
+	}
+	l := &Library{dir: dir}
+	if _, err := os.Lstat(l.gitPath()); errors.Is(err, fs.ErrNotExist) {
+		if err := l.initRepository(); err != nil {
+			return nil, fmt.Errorf("open recipe library: %w", err)
+		}
+	}
+	return l, nil
+}
+
+// List returns every recipe, sorted by name. A file that does not parse is
+// listed under its ID.
+func (l *Library) List() ([]Entry, error) {
+	ids, err := l.ids()
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]Entry, 0, len(ids))
+	for _, id := range ids {
+		e, err := l.Get(id)
+		switch {
+		case errors.Is(err, ErrNotFound): // deleted since the directory was read
+			continue
+		case err != nil:
+			e = Entry{Recipe: recipe.Recipe{ID: id}, ParseError: err.Error()}
+		}
+		entries = append(entries, e)
+	}
+	key := func(e Entry) string { return strings.ToLower(cmp.Or(e.Recipe.Name, e.Recipe.ID)) }
+	slices.SortFunc(entries, func(a, b Entry) int {
+		return cmp.Or(cmp.Compare(key(a), key(b)), cmp.Compare(a.Recipe.ID, b.Recipe.ID))
+	})
+	return entries, nil
+}
+
+// Get returns one recipe. A file that does not parse or validate is not an
+// error: the Entry says what is wrong with it.
+func (l *Library) Get(id string) (Entry, error) {
+	if !validID(id) {
+		return Entry{}, ErrBadID
+	}
+	data, err := l.read(id)
+	if err != nil {
+		return Entry{}, err
+	}
+	r, err := recipe.Parse(data)
+	if err != nil {
+		return Entry{Recipe: recipe.Recipe{ID: id}, ParseError: err.Error()}, nil
+	}
+	r.ID = id
+	return Entry{Recipe: r, Problems: r.Validate()}, nil
+}
+
+// Save writes r and commits it, and returns it with its ID. Without an ID it is
+// a new recipe, named after r.Name. With one it replaces that recipe, or returns
+// ErrNotFound if there is none, so that a stale page does not bring back a
+// deleted recipe. A recipe the machine cannot take is refused with a
+// *recipe.InvalidError.
+func (l *Library) Save(r recipe.Recipe, author string) (recipe.Recipe, error) {
+	none := recipe.Recipe{}
+	author, err := cleanAuthor(author)
+	if err != nil {
+		return none, err
+	}
+	if r.ID != "" && !validID(r.ID) {
+		return none, ErrBadID
+	}
+	if problems := r.Validate(); len(problems) > 0 {
+		return none, &recipe.InvalidError{Problems: problems}
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	verb := "Update"
+	if r.ID == "" {
+		verb = "Add"
+		if r.ID, err = l.newID(r.Name); err != nil {
+			return none, err
+		}
+	} else if _, err := l.read(r.ID); err != nil {
+		return none, err
+	}
+	repo, err := l.ready()
+	if err != nil {
+		return none, err
+	}
+	data := r.YAML()
+	if verb == "Update" {
+		current, err := l.recordOutsideEdit(repo, r.ID)
+		if err != nil {
+			return none, err
+		}
+		// The same recipe: leave the file as it was written, comments and all.
+		if old, err := recipe.Parse(current); err == nil && bytes.Equal(old.YAML(), data) {
+			return r, nil
+		}
+	}
+	err = l.commit(repo, map[string][]byte{r.ID + extension: data}, verb+" "+r.ID, author, func() error {
+		return l.replace(l.path(r.ID), data)
+	})
+	if err != nil {
+		return none, fmt.Errorf("save %s: %w", r.ID, err)
+	}
+	return r, nil
+}
+
+// Delete removes a recipe and commits that. Its history stays.
+func (l *Library) Delete(id, author string) error {
+	author, err := cleanAuthor(author)
+	if err != nil {
+		return err
+	}
+	if !validID(id) {
+		return ErrBadID
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, err := l.read(id); err != nil {
+		return err
+	}
+	repo, err := l.ready()
+	if err != nil {
+		return err
+	}
+	if _, err := l.recordOutsideEdit(repo, id); err != nil {
+		return err
+	}
+	err = l.commit(repo, map[string][]byte{id + extension: nil}, "Delete "+id, author, func() error {
+		if err := os.Remove(l.path(id)); err != nil {
+			return err
+		}
+		return syncPath(l.dir)
+	})
+	if err != nil {
+		return fmt.Errorf("delete %s: %w", id, err)
+	}
+	return nil
+}
+
+// History returns the versions of a recipe, newest first, whether or not it has
+// been deleted since. Every one is something the file held, so deletions are not
+// listed. Older versions that can no longer be read are left out.
+func (l *Library) History(id string) ([]Version, error) {
+	if !validID(id) {
+		return nil, ErrBadID
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, versions, err := l.history(id)
+	return versions, err
+}
+
+// Restore makes a version from the recipe's history current again, byte for
+// byte, as a new commit.
+func (l *Library) Restore(id, hash, author string) error {
+	author, err := cleanAuthor(author)
+	if err != nil {
+		return err
+	}
+	if !validID(id) {
+		return ErrBadID
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	repo, versions, err := l.history(id)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(versions, func(v Version) bool { return v.Hash == hash }) {
+		return fmt.Errorf("%w: %s has no such version", ErrNotFound, id)
+	}
+	data, err := repo.fileAt(plumbing.NewHash(hash), id+extension)
+	if err != nil {
+		return fmt.Errorf("restore %s: that version cannot be read: %w", id, err)
+	}
+	old, err := recipe.Parse(data)
+	if err == nil {
+		if problems := old.Validate(); len(problems) > 0 {
+			err = &recipe.InvalidError{Problems: problems}
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("that version of %s cannot be restored: %w", id, err)
+	}
+	if info, err := os.Lstat(l.path(id)); err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("restore %s: %s is not an ordinary file", id, id+extension)
+	}
+	if repo, err = l.ready(); err != nil {
+		return err
+	}
+	if _, err := l.recordOutsideEdit(repo, id); err != nil {
+		return err
+	}
+	message := "Restore " + id + " to " + hash[:7]
+	err = l.commit(repo, map[string][]byte{id + extension: data}, message, author, func() error {
+		return l.replace(l.path(id), data)
+	})
+	if err != nil {
+		return fmt.Errorf("restore %s: %w", id, err)
+	}
+	return nil
+}
+
+// cleanAuthor checks who is changing something. An agent gives its own name, so
+// only printable characters that cannot end it early are kept.
+func cleanAuthor(author string) (string, error) {
+	if author == owner {
+		return author, nil
+	}
+	name, ok := strings.CutPrefix(author, agentPrefix)
+	if !ok {
+		return "", fmt.Errorf("author must be %q or %q and a name", owner, agentPrefix)
+	}
+	kept := []rune(strings.Map(func(r rune) rune {
+		if r == '<' || r == '>' || r == unicode.ReplacementChar || !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, name))
+	name = strings.TrimSpace(string(kept[:min(len(kept), maxAgent)]))
+	return agentPrefix + cmp.Or(name, "unknown"), nil
+}
+
+// signature is the author of a commit. The address can belong to nobody.
+func signature(author string) object.Signature {
+	kind, _, _ := strings.Cut(author, ":")
+	return object.Signature{Name: author, Email: kind + "@pollinator.invalid", When: time.Now()}
+}
+
+func slug(name string) string {
+	var b strings.Builder
+	gap := false
+	for _, r := range strings.ToLower(name) {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+			gap = b.Len() > 0
+			continue
+		}
+		if gap {
+			b.WriteByte('-')
+			gap = false
+		}
+		b.WriteRune(r)
+	}
+	s := b.String()
+	return cmp.Or(strings.TrimRight(s[:min(len(s), maxSlug)], "-"), "recipe")
+}
+
+// newID returns a slug of name that nothing in the directory has.
+func (l *Library) newID(name string) (string, error) {
+	base := slug(name)
+	id := base
+	for n := 2; ; n++ {
+		_, err := os.Lstat(l.path(id))
+		if errors.Is(err, fs.ErrNotExist) {
+			return id, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		id = fmt.Sprintf("%s-%d", base, n)
+	}
+}
+
+func (l *Library) path(id string) string { return filepath.Join(l.dir, id+extension) }
+
+func (l *Library) gitPath(elem ...string) string {
+	return filepath.Join(append([]string{l.dir, ".git"}, elem...)...)
+}
+
+// ids returns the recipes present: ordinary files named <id>.yaml.
+func (l *Library) ids() ([]string, error) {
+	files, err := os.ReadDir(l.dir)
+	if err != nil {
+		return nil, fmt.Errorf("read recipe library: %w", err)
+	}
+	var ids []string
+	for _, f := range files {
+		if id, ok := strings.CutSuffix(f.Name(), extension); ok && validID(id) && f.Type().IsRegular() {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// read returns a recipe's file. Anything but an ordinary file is no recipe.
+func (l *Library) read(id string) ([]byte, error) {
+	info, err := os.Lstat(l.path(id))
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, ErrNotFound
+	}
+	var data []byte
+	if err == nil {
+		data, err = os.ReadFile(l.path(id))
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrNotFound
+	}
+	return data, err
+}
+
+// replace puts data in the file at path, whole or not at all. The temporary file
+// is made in the library's directory, where a leftover is ignored.
+func (l *Library) replace(path string, data []byte) error {
+	f, err := os.CreateTemp(l.dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name()) // nothing to remove once renamed
+	_, err = f.Write(data)
+	err = errors.Join(err, f.Chmod(0o644), f.Sync(), f.Close())
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	return syncPath(filepath.Dir(path))
+}
+
+// syncPath flushes a file or a directory to the disk.
+func syncPath(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+
+// repository is the git repository as it was when opened. head is nil before the
+// first commit.
+type repository struct {
+	*git.Repository
+	head *object.Commit
+	tree *object.Tree // head's
+}
+
+// load opens the repository and reads its newest commit.
+func (l *Library) load() (*repository, error) {
+	r, err := git.PlainOpen(l.dir)
+	if err != nil {
+		return nil, err
+	}
+	ref, err := r.Reference(plumbing.HEAD, true)
+	if errors.Is(err, plumbing.ErrReferenceNotFound) {
+		// No commit yet, unless there are objects: then the branch was lost.
+		if found, err := filepath.Glob(l.gitPath("objects", "??*", "*")); err != nil || len(found) > 0 {
+			return nil, cmp.Or(err, errors.New("the branch is missing"))
+		}
+		return &repository{Repository: r, tree: &object.Tree{}}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	head, err := r.CommitObject(ref.Hash())
+	if err != nil {
+		return nil, err
+	}
+	tree, err := head.Tree()
+	if err != nil {
+		return nil, err
+	}
+	return &repository{Repository: r, head: head, tree: tree}, nil
+}
+
+// refused returns the system's refusal to read part of .git, if there is one.
+// Such a thing may pass, and is no reason to think the repository damaged. cause
+// is what go-git said, which hides most refusals behind "not found".
+func (l *Library) refused(cause error) error {
+	var errno syscall.Errno
+	if errors.As(cause, &errno) && errno != syscall.ENOENT {
+		return cause
+	}
+	err := filepath.WalkDir(l.gitPath(), func(path string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		return f.Close()
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// ready returns a repository that can be committed to. A damaged one is moved
+// aside, and a new one starts with the files as they are.
+func (l *Library) ready() (*repository, error) {
+	repo, err := l.load()
+	if err != nil {
+		if refusal := l.refused(err); refusal != nil {
+			return nil, fmt.Errorf("read recipe history: %w", refusal)
+		}
+		if err := l.moveAside(err); err != nil {
+			return nil, fmt.Errorf("set aside damaged recipe history: %w", err)
+		}
+		if err := l.initRepository(); err != nil {
+			return nil, fmt.Errorf("start recipe history: %w", err)
+		}
+		if repo, err = l.load(); err != nil {
+			return nil, fmt.Errorf("start recipe history: %w", err)
+		}
+	}
+	if repo.head != nil {
+		return repo, nil
+	}
+	ids, err := l.ids()
+	if err != nil || len(ids) == 0 {
+		return repo, err
+	}
+	files := make(map[string][]byte, len(ids))
+	for _, id := range ids {
+		if files[id+extension], err = l.read(id); err != nil {
+			return nil, err
+		}
+	}
+	err = l.commit(repo, files, "Record recipes made or edited outside the app", owner, nil)
+	return repo, err
+}
+
+// moveAside renames .git, if there is one.
+func (l *Library) moveAside(cause error) error {
+	if _, err := os.Lstat(l.gitPath()); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	base := l.gitPath() + ".damaged-" + time.Now().Format("20060102-150405")
+	// The clock of a computer without a battery can repeat itself.
+	aside := base
+	for n := 2; ; n++ {
+		if _, err := os.Lstat(aside); errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		aside = fmt.Sprintf("%s-%d", base, n)
+	}
+	slog.Warn("recipe history is damaged: moving it aside and starting a new one", "to", aside, "error", cause)
+	if err := os.Rename(l.gitPath(), aside); err != nil {
+		return err
+	}
+	return syncPath(l.dir)
+}
+
+func (l *Library) initRepository() error {
+	_, err := git.PlainInitWithOptions(l.dir, &git.PlainInitOptions{
+		InitOptions: git.InitOptions{DefaultBranch: plumbing.Main},
+	})
+	if err != nil {
+		return err
+	}
+	err = filepath.WalkDir(l.gitPath(), func(path string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		return syncPath(path)
+	})
+	return errors.Join(err, syncPath(l.dir))
+}
+
+// recordOutsideEdit commits the recipe's file if it is not what was last
+// committed, and returns what it holds (nothing if there is no file).
+func (l *Library) recordOutsideEdit(repo *repository, id string) ([]byte, error) {
+	data, err := l.read(id)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	name := id + extension
+	message := "Record " + id + " as edited outside the app"
+	// Nothing is committed if this is what the last commit holds.
+	if err := l.commit(repo, map[string][]byte{name: data}, message, owner, nil); err != nil {
+		return nil, fmt.Errorf("record the edit made to %s outside the app: %w", name, err)
+	}
+	return data, nil
+}
+
+// commit records files (a nil one is removed) on top of repo's newest commit,
+// and moves repo on to it. apply, if not nil, brings the directory in line: it
+// runs once everything but the branch has been written, so that a full disk is
+// found out before the file changes. If nothing differs there is no commit.
+func (l *Library) commit(repo *repository, files map[string][]byte, message, author string, apply func() error) error {
+	entries := slices.DeleteFunc(slices.Clone(repo.tree.Entries), func(e object.TreeEntry) bool {
+		_, changing := files[e.Name]
+		return changing
+	})
+	for name, data := range files {
+		if data == nil {
+			continue
+		}
+		hash := blobHash(data)
+		if old, err := repo.tree.FindEntry(name); err != nil || old.Hash != hash {
+			blob := repo.Storer.NewEncodedObject()
+			blob.SetType(plumbing.BlobObject)
+			w, err := blob.Writer()
+			if err != nil {
+				return err
+			}
+			if _, err := w.Write(data); err != nil {
+				return err
+			}
+			if _, err := l.store(repo, blob); err != nil {
+				return err
+			}
+		}
+		entries = append(entries, object.TreeEntry{Name: name, Mode: filemode.Regular, Hash: hash})
+	}
+	slices.SortFunc(entries, func(a, b object.TreeEntry) int {
+		// Git sorts a directory as though its name ended in "/".
+		key := func(e object.TreeEntry) string {
+			if e.Mode == filemode.Dir {
+				return e.Name + "/"
+			}
+			return e.Name
+		}
+		return cmp.Compare(key(a), key(b))
+	})
+
+	treeObject := repo.Storer.NewEncodedObject()
+	if err := (&object.Tree{Entries: entries}).Encode(treeObject); err != nil {
+		return err
+	}
+	unchanged := repo.head == nil && len(entries) == 0 || repo.head != nil && repo.head.TreeHash == treeObject.Hash()
+	if unchanged {
+		if apply == nil {
+			return nil
+		}
+		return apply()
+	}
+	treeHash, err := l.store(repo, treeObject)
+	if err != nil {
+		return err
+	}
+	who := signature(author)
+	commit := &object.Commit{Author: who, Committer: who, Message: message, TreeHash: treeHash}
+	if repo.head != nil {
+		commit.ParentHashes = []plumbing.Hash{repo.head.Hash}
+	}
+	commitObject := repo.Storer.NewEncodedObject()
+	if err := commit.Encode(commitObject); err != nil {
+		return err
+	}
+	hash, err := l.store(repo, commitObject)
+	if err != nil {
+		return err
+	}
+	if apply != nil {
+		if err := apply(); err != nil {
+			return err
+		}
+	}
+	if err := l.moveBranch(repo, hash); err != nil {
+		return err
+	}
+	if repo.head, err = repo.CommitObject(hash); err != nil {
+		return err
+	}
+	if repo.tree, err = repo.head.Tree(); err != nil {
+		return err
+	}
+	// Only git's own commands read the index; the commit stands without it.
+	if err := l.writeIndex(repo.tree); err != nil {
+		slog.Warn("could not update the git index of the recipe library", "error", err)
+	}
+	return nil
+}
+
+// store writes a git object and syncs it.
+func (l *Library) store(repo *repository, o plumbing.EncodedObject) (plumbing.Hash, error) {
+	name := o.Hash().String()
+	dir := l.gitPath("objects", name[:2])
+	path := filepath.Join(dir, name[2:])
+	// go-git keeps a file that is already there, even one a power cut left
+	// unfinished.
+	if _, err := os.Lstat(path); err == nil && !readable(repo, o.Hash()) {
+		if err := os.Remove(path); err != nil {
+			return plumbing.ZeroHash, err
+		}
+	}
+	hash, err := repo.Storer.SetEncodedObject(o)
+	if err != nil {
+		return plumbing.ZeroHash, err
+	}
+	err = syncPath(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return hash, nil // already in a pack
+	}
+	return hash, errors.Join(err, syncPath(dir), syncPath(filepath.Dir(dir)))
+}
+
+func readable(repo *repository, hash plumbing.Hash) bool {
+	o, err := repo.Storer.EncodedObject(plumbing.AnyObject, hash)
+	if err != nil {
+		return false
+	}
+	r, err := o.Reader()
+	if err != nil {
+		return false
+	}
+	_, err = io.Copy(io.Discard, r)
+	return errors.Join(err, r.Close()) == nil
+}
+
+// moveBranch points the branch HEAD names, or a detached HEAD itself, at hash.
+func (l *Library) moveBranch(repo *repository, hash plumbing.Hash) error {
+	head, err := repo.Storer.Reference(plumbing.HEAD)
+	if err != nil {
+		return err
+	}
+	name := plumbing.HEAD
+	if head.Type() == plumbing.SymbolicReference {
+		name = head.Target()
+	}
+	path := l.gitPath(filepath.FromSlash(name.String()))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return l.replace(path, []byte(hash.String()+"\n"))
+}
+
+// writeIndex makes the index match tree, so that "git status" tells the truth.
+func (l *Library) writeIndex(tree *object.Tree) error {
+	idx := &index.Index{Version: 2}
+	walker := object.NewTreeWalker(tree, true, nil)
+	defer walker.Close()
+	for {
+		name, e, err := walker.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if e.Mode != filemode.Dir {
+			idx.Entries = append(idx.Entries, &index.Entry{Name: name, Hash: e.Hash, Mode: e.Mode})
+		}
+	}
+	var b bytes.Buffer
+	if err := index.NewEncoder(&b).Encode(idx); err != nil {
+		return err
+	}
+	return l.replace(l.gitPath("index"), b.Bytes())
+}
+
+// history reads the repository and finds the versions of a recipe in it.
+func (l *Library) history(id string) (*repository, []Version, error) {
+	repo, err := l.load()
+	if errors.Is(err, git.ErrRepositoryNotExists) {
+		if _, err := os.Lstat(l.gitPath()); errors.Is(err, fs.ErrNotExist) {
+			repo, err = &repository{tree: &object.Tree{}}, nil
+			_, missing := l.read(id)
+			return repo, nil, missing
+		}
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("the history of the recipes cannot be read: %w", err)
+	}
+
+	name := id + extension
+	hashIn := func(t *object.Tree) plumbing.Hash {
+		if e, err := t.FindEntry(name); err == nil {
+			return e.Hash
+		}
+		return plumbing.ZeroHash
+	}
+	var versions []Version
+	var unread error
+	for c, tree := repo.head, repo.tree; c != nil && unread == nil; {
+		var parent *object.Commit
+		parentTree := &object.Tree{}
+		if len(c.ParentHashes) > 0 {
+			if parent, unread = repo.CommitObject(c.ParentHashes[0]); unread == nil {
+				parentTree, unread = parent.Tree()
+			}
+			if unread != nil {
+				parentTree = &object.Tree{}
+			}
+		}
+		if hash := hashIn(tree); hash != plumbing.ZeroHash && hash != hashIn(parentTree) {
+			versions = append(versions, Version{c.Hash.String(), c.Author.When, c.Author.Name, c.Message})
+		}
+		c, tree = parent, parentTree
+	}
+	if len(versions) == 0 {
+		if unread != nil {
+			return nil, nil, fmt.Errorf("the history of the recipes cannot be read: %w", unread)
+		}
+		if _, err := l.read(id); err != nil {
+			return nil, nil, err
+		}
+	}
+	return repo, versions, nil
+}
+
+// fileAt returns what the file held after the commit.
+func (r *repository) fileAt(commit plumbing.Hash, name string) ([]byte, error) {
+	c, err := r.CommitObject(commit)
+	if err != nil {
+		return nil, err
+	}
+	f, err := c.File(name)
+	if err != nil {
+		return nil, err
+	}
+	content, err := f.Contents()
+	return []byte(content), err
+}
+
+func blobHash(data []byte) plumbing.Hash { return plumbing.ComputeHash(plumbing.BlobObject, data) }
