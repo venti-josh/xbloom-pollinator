@@ -29,9 +29,12 @@ type runner struct {
 	quitting bool
 	letGo    bool // Disconnect has succeeded since the last attempt
 	gaveUp   bool // Disconnect has failed while quitting
+	held     bool // Disconnect has failed, and not succeeded since
+	useless  bool // Disconnect is running because the connection was of no use
 
 	connected     chan error // from Connect
 	cancelConnect context.CancelFunc
+	calledOff     bool       // Connect was cancelled for a release
 	disconnected  chan error // from Disconnect
 	notifications <-chan []byte
 
@@ -40,6 +43,9 @@ type runner struct {
 
 	wrote   chan error // from Write; nil when none is running
 	writing *request   // whose frame that is; it may have ended since
+	graced  bool       // Disconnect was given time to bring it back
+
+	loads bool // a recipe has been sent on this connection
 
 	pause time.Duration // the latest between attempts
 
@@ -51,12 +57,15 @@ type runner struct {
 	// The note to leave if the link goes now: by the machine's last state, and
 	// by a frame sent that it has not answered with one.
 	stateNote, sentNote string
+	priorNote           string // sentNote before the frame being written
 	lostNote, heldNote  string // the parts of Status.Note
 }
 
 // Run keeps the link until ctx ends. Then it disconnects and returns, with
-// nothing left running unless the Bluetooth stack hangs. Call it once.
-func (o *Owner) Run(ctx context.Context) {
+// nothing left running, and gives nil. If the Bluetooth stack hangs it gives
+// ErrStuck, with NoteStuck in the status: the process has to exit and be
+// started again. Call it once.
+func (o *Owner) Run(ctx context.Context) error {
 	r := &runner{Owner: o}
 	for _, a := range []*alarm{&r.retry, &r.untilAlarm, &r.connectAlarm, &r.writeAlarm, &r.gap, &r.deadline, &r.weightAlarm} {
 		a.clock = o.clock
@@ -78,7 +87,7 @@ func (o *Owner) Run(ctx context.Context) {
 			r.retry.stop()
 		}
 		if r.steer(ctx) {
-			return
+			return nil
 		}
 		r.pump()
 
@@ -118,8 +127,14 @@ func (o *Owner) Run(ctx context.Context) {
 			r.cancelConnect()
 		case <-r.writeAlarm.C():
 			r.writeAlarm.stop()
-			if r.phase == up {
+			switch {
+			case r.phase == up:
+				// Disconnecting may bring it back.
 				r.hangUp(errors.New("a write did not finish"))
+			case r.phase == disconnecting && !r.graced:
+				// onDisconnected sets the alarm again.
+			default:
+				return r.stuck()
 			}
 		case <-r.gap.C():
 			r.gap.stop()
@@ -142,7 +157,7 @@ func (r *runner) steer(ctx context.Context) bool {
 	w := r.wanted()
 	if w.asked != r.want.asked { // start afresh, without the old pause
 		r.retry.stop()
-		r.pause = 0
+		r.pause, r.useless = 0, false
 	}
 	r.want = w
 	if r.quitting {
@@ -154,6 +169,7 @@ func (r *runner) steer(ctx context.Context) bool {
 			r.untilAlarm.set(min(w.until.Sub(r.clock.Now()), releaseCheck))
 		}
 		if r.phase == connecting {
+			r.calledOff = true
 			r.cancelConnect() // Disconnect follows when Connect has returned
 		}
 		if r.phase == up {
@@ -170,8 +186,7 @@ func (r *runner) steer(ctx context.Context) bool {
 			}
 			s.Note = r.note()
 		})
-		written := r.wrote == nil || !r.writeAlarm.on() // or it never will be
-		return r.quitting && r.phase == resting && (r.letGo || r.gaveUp) && written
+		return r.quitting && r.phase == resting && (r.letGo || r.gaveUp) && r.wrote == nil
 	}
 
 	r.untilAlarm.stop()
@@ -189,6 +204,18 @@ func (r *runner) steer(ctx context.Context) bool {
 	return false
 }
 
+// stuck reports a write that never came back, which only a restart can clear.
+func (r *runner) stuck() error {
+	r.log.Error("link: a write never returned; the process must restart")
+	r.update(func(s *Status) {
+		if s.Link == Connecting {
+			s.Link = MachineOff
+		}
+		s.Note = NoteStuck
+	})
+	return ErrStuck
+}
+
 func (r *runner) note() string {
 	if r.heldNote != "" {
 		return r.heldNote
@@ -197,7 +224,7 @@ func (r *runner) note() string {
 }
 
 func (r *runner) connect(ctx context.Context) {
-	r.phase, r.letGo = connecting, false
+	r.phase, r.letGo, r.calledOff = connecting, false, false
 	ctx, r.cancelConnect = context.WithCancel(ctx)
 	r.connectAlarm.set(connectLimit)
 	result := make(chan error, 1)
@@ -218,10 +245,12 @@ func (r *runner) onConnected(err error) {
 	r.connectAlarm.stop()
 	if err != nil {
 		r.phase = resting
-		r.failed(err)
+		if !r.calledOff {
+			r.failed(err)
+		}
 		return
 	}
-	r.phase, r.notifications = up, r.transport.Notifications()
+	r.phase, r.notifications, r.loads = up, r.transport.Notifications(), false
 	// The pauses of docs/protocol.md, "Loading a recipe". The second is kept
 	// even if the machine answers sooner, so that whatever is sent first on a
 	// new connection is not rushed.
@@ -251,11 +280,17 @@ func (r *runner) tryLater() {
 
 func (r *runner) onDisconnected(err error) {
 	r.phase, r.disconnected = resting, nil
-	r.letGo = err == nil
-	if err == nil {
+	useless := r.useless
+	r.letGo, r.useless = err == nil, false
+	if r.letGo {
 		r.heldNote = ""
-	} else if r.heldNote == "" {
+	} else if !r.held {
 		r.log.Warn("link: could not disconnect", "reason", privateError{err})
+	}
+	r.held = !r.letGo
+	if r.wrote != nil && !r.graced {
+		r.graced = true
+		r.writeAlarm.set(writeLimit)
 	}
 	switch {
 	case r.quitting:
@@ -263,7 +298,7 @@ func (r *runner) onDisconnected(err error) {
 	case r.want.released && err != nil:
 		r.heldNote = NoteHeld
 		r.tryLater()
-	case !r.want.released:
+	case !r.want.released && (err != nil || useless):
 		r.tryLater()
 	}
 }
@@ -315,6 +350,7 @@ func (r *runner) hangUp(reason error) {
 	r.remember()
 	r.abandon(MachineOff)
 	r.disconnect()
+	r.useless = true
 }
 
 func (r *runner) onPacket(b []byte) {
@@ -327,6 +363,11 @@ func (r *runner) onPacket(b []byte) {
 
 func (r *runner) onEvent(e protocol.Event) {
 	if e.Kind == protocol.KindState {
+		// The machine shows Loading for a moment after a connection. With no
+		// recipe sent it is not a load, and nobody is told.
+		if e.State == protocol.Loading && !r.loads {
+			return
+		}
 		r.onState(e.State)
 	}
 	weighed := r.update(func(s *Status) {
@@ -356,11 +397,12 @@ func (r *runner) onEvent(e protocol.Event) {
 	}
 }
 
-// publish passes on new weights, and holds back the next for a moment.
+// publish passes on new weights, and holds back the next for a moment. It goes
+// on for as long as a subscriber that was behind has not had the last ones.
 func (r *runner) publish() {
-	if r.weighed {
+	if r.weighed || r.behind() {
+		r.publishWeights(r.weighed)
 		r.weighed = false
-		r.publishWeights()
 		r.weightAlarm.set(weightInterval)
 	}
 }
@@ -376,22 +418,33 @@ func (r *runner) onState(s protocol.State) {
 	}
 	// A state from just before the frame does not answer it.
 	if !(r.sentNote == NoteBrew && s == protocol.Armed || r.sentNote == NotePresets && s == protocol.Idle) {
-		r.sentNote = ""
+		r.sentNote, r.priorNote = "", ""
 	}
 }
 
-// sentNoteFor is the note to leave if the link goes right after frame.
-func sentNoteFor(frame []byte) string {
-	const commit, preset = 0x1F42, 0x2CF6 // docs/protocol.md, "Commands"
+// Codes from docs/protocol.md, "Commands".
+const (
+	cmdRecipe        = 0x1F41
+	cmdRecipeNoGrind = 0x1F44
+	cmdCommit        = 0x1F42
+	cmdPreset        = 0x2CF6
+)
+
+// sending takes note of what a frame about to be written may lead to.
+func (r *runner) sending(frame []byte) {
+	r.priorNote = r.sentNote
 	f, err := protocol.Decode(frame)
-	switch {
-	case err != nil:
-	case f.Cmd == commit:
-		return NoteBrew
-	case f.Cmd == preset:
-		return NotePresets
+	if err != nil {
+		return
 	}
-	return ""
+	switch f.Cmd {
+	case cmdRecipe, cmdRecipeNoGrind:
+		r.loads = true
+	case cmdCommit:
+		r.sentNote = NoteBrew
+	case cmdPreset:
+		r.sentNote = NotePresets
+	}
 }
 
 // drain handles the notifications that have arrived, and reports false if the
@@ -446,9 +499,8 @@ func (r *runner) pump() {
 func (r *runner) write(q *request) {
 	frame := q.steps[q.next].Frame
 	q.next++
-	if note := sentNoteFor(frame); note != "" {
-		r.sentNote = note
-	}
+	r.sending(frame)
+	r.graced = false
 	result := make(chan error, 1)
 	r.wrote, r.writing = result, q
 	r.writeAlarm.set(writeLimit)
@@ -459,6 +511,9 @@ func (r *runner) onWrote(err error) {
 	q := r.writing
 	r.wrote, r.writing = nil, nil
 	r.writeAlarm.stop()
+	if err != nil && r.phase == up {
+		r.sentNote = r.priorNote // it did not go out
+	}
 	if r.phase != up || q != r.active {
 		return
 	}
@@ -478,7 +533,6 @@ func (r *runner) onWrote(err error) {
 	case q.caller.Err() != nil:
 		r.finish(q.caller.Err())
 	default:
-		r.sentNote = ""
 		r.finish(fmt.Errorf("link: frame %d of %d was not sent: %w", q.next, len(q.steps), privateError{err}))
 	}
 }

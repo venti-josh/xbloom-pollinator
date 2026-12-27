@@ -19,6 +19,10 @@ var (
 	// ErrLinkLost is returned by Send when the link went, or was released,
 	// during the call. Frames may have reached the machine.
 	ErrLinkLost = errors.New("link: lost the link to the machine")
+	// ErrStuck is returned by Run when a write to the Bluetooth stack never came
+	// back. It cannot be taken back, and could land on a new connection, so the
+	// only way on is to restart the process.
+	ErrStuck = errors.New("link: the Bluetooth stack is stuck; the process must restart")
 )
 
 // LinkState is how the link to the machine stands.
@@ -53,6 +57,7 @@ const (
 	NoteBrew    = "Link lost during brew"
 	NotePresets = "Link lost while saving presets"
 	NoteHeld    = "Could not let go of the machine yet, still trying"
+	NoteStuck   = "Bluetooth is stuck; restarting the service"
 )
 
 // Status is what is known about the link and the machine.
@@ -99,7 +104,7 @@ type Owner struct {
 	mu          sync.Mutex
 	status      Status
 	want        want
-	subscribers map[chan Status]struct{} // nil when Run is over
+	subscribers map[chan Status]bool // whether the last weights are owed; nil when Run is over
 }
 
 // want is what Release and Acquire asked for last.
@@ -121,7 +126,7 @@ func NewOwner(t Transport, clock Clock) *Owner {
 		wake:        make(chan struct{}, 1),
 		stopped:     make(chan struct{}),
 		status:      Status{Since: clock.Now()},
-		subscribers: map[chan Status]struct{}{},
+		subscribers: map[chan Status]bool{},
 	}
 }
 
@@ -136,11 +141,14 @@ func (o *Owner) Status() Status {
 // one, and a function that ends the subscription.
 //
 // Every change of anything but the weights arrives, in order, with none left
-// out. Weights alone come a few times a second, and not at all to a subscriber
-// that is behind. One that falls too far behind has its channel closed instead
+// out. Weights alone come a few times a second; a subscriber that is behind gets
+// only the latest, once it has caught up. One that falls too far behind has its channel closed instead
 // of losing a change without knowing: a reader that sees the channel closed
 // subscribes again. It is also closed by the returned function and when Run
 // ends.
+//
+// Loading is shown only once a recipe has been sent on the connection, because
+// the machine also shows it for a moment, by itself, after connecting.
 //
 // The order is the one in which the Bluetooth library hands notifications over.
 // On Linux two that the machine sends in a burst can arrive swapped, so do not
@@ -155,7 +163,7 @@ func (o *Owner) Subscribe() (<-chan Status, func()) {
 		return c, func() {}
 	}
 	c <- o.status
-	o.subscribers[c] = struct{}{}
+	o.subscribers[c] = false
 	return c, func() {
 		o.mu.Lock()
 		defer o.mu.Unlock()
@@ -268,6 +276,7 @@ func (o *Owner) update(change func(*Status)) (weighed bool) {
 		for c := range o.subscribers {
 			select {
 			case c <- after:
+				o.subscribers[c] = false
 			default:
 				o.cut(c)
 			}
@@ -284,15 +293,31 @@ func (o *Owner) update(change func(*Status)) (weighed bool) {
 	return weighed && !changed
 }
 
-// publishWeights sends the status to the subscribers that are keeping up.
-func (o *Owner) publishWeights() {
+// publishWeights sends the status to the subscribers that are keeping up. The
+// others are owed it. If the weights are not new, only those are looked at.
+func (o *Owner) publishWeights(isNew bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	for c := range o.subscribers {
-		if len(c) == 0 {
+	for c, owed := range o.subscribers {
+		if !isNew && !owed {
+			continue
+		}
+		if o.subscribers[c] = len(c) > 0; !o.subscribers[c] {
 			c <- o.status // only the holder of mu sends, so there is room
 		}
 	}
+}
+
+// behind reports whether a subscriber is owed the last weights.
+func (o *Owner) behind() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, owed := range o.subscribers {
+		if owed {
+			return true
+		}
+	}
+	return false
 }
 
 // request is one call to Send, or the owner's own handshake.

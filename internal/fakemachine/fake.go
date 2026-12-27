@@ -7,12 +7,11 @@
 //
 //   - a refused load is acknowledged, shows Loading, sends code 8204 and goes
 //     back to idle, never reaching Armed;
-//   - a load in Auto mode is refused with state 0x41;
 //   - a load that is rushed on a new connection is acknowledged and no more;
-//   - start and cancel are not acknowledged, only acted on;
+//   - start is not acknowledged, only acted on;
 //   - start in any state but 0x1E or brewing, and commit in any state but
 //     Armed, do nothing;
-//   - cancel leads to idle;
+//   - cancel in a state with nothing to cancel is acknowledged and no more;
 //   - a machine stuck saving presets stays so, whatever the mode or
 //     connection, until it is given a new set beginning with slot A.
 package fakemachine
@@ -53,6 +52,7 @@ const (
 	cupWeight     = 0x5015
 	invalidRecipe = 8204
 	presetsStored = 0x2CF8 // only the low byte is documented
+	unexplained   = 0x1F4B // seen after a connection; its data is made up here
 )
 
 // State codes.
@@ -86,21 +86,17 @@ type Behavior struct {
 	// CommitWaits makes commit stop in state 0x1E until start is sent.
 	// Otherwise the machine passes through 0x1E and starts by itself.
 	CommitWaits bool
-	// CommitPause is how long it stays in 0x1E before starting by itself. It
-	// needs Run; otherwise there is no pause.
+	// CommitPause is how long it stays in 0x1E before starting by itself. Zero
+	// is no time at all. Any other needs Run: without it the brew never starts.
 	CommitPause time.Duration
 
 	NoWater, NoBeans bool // commit is refused
 
 	SwallowCommit, SwallowStart bool // received, with no effect and no answer
 
-	NoStateReport bool // the handshake is answered without a state
+	NoStateReport bool // no state on connecting, nor in answer to the handshake
 	Mute          bool // nothing is sent at all
 	Joined        bool // the answers to a frame come in one packet
-
-	// AutoTakesLoads lets a recipe load in Auto mode. Whether the real machine
-	// does is not known.
-	AutoTakesLoads bool
 
 	// BrewTime is how long a brew takes when Run plays it. Zero is 30 s.
 	BrewTime time.Duration
@@ -257,10 +253,12 @@ func (m *Machine) Attempts() []Attempt {
 
 // SetState moves the machine to a state and reports it, as when a brew goes on
 // (0x10, 0x24), the cup is lifted (0x01) or someone uses its buttons. It does
-// not count as a start.
+// not count as a start. Run goes on from there, as if the brew had just come to
+// that state.
 func (m *Machine) SetState(code byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.placeInBrew(code)
 	m.setState(code)
 	m.flush()
 }
@@ -274,7 +272,9 @@ func (m *Machine) Weigh(waterG, coffeeG float64) {
 }
 
 // Connect implements link.Transport. Like a scan, it goes on until the machine
-// can be reached or ctx ends.
+// can be reached or ctx ends. The machine reports its state unasked; one at rest
+// shows 0x1D first, although nothing is loading. The real one takes up to 2 s
+// over it.
 func (m *Machine) Connect(ctx context.Context) error {
 	began := m.clock.Now()
 	m.mu.Lock()
@@ -299,6 +299,13 @@ func (m *Machine) Connect(ctx context.Context) error {
 	}
 	m.stream, m.connected = link.NewStream(link.Buffer), true
 	m.readyAt = time.Time{}
+	if !m.behavior.NoStateReport {
+		if m.state == m.idle() {
+			m.send(machineState, 0xC1, loading, 0, 0, 0)
+		}
+		m.reportState()
+	}
+	m.flush()
 	return nil
 }
 
@@ -468,11 +475,12 @@ func (m *Machine) handle(f protocol.Frame, raw []byte) error {
 		if m.readyAt.IsZero() {
 			m.readyAt = m.clock.Now().Add(settle)
 		}
-		m.ack(f.Cmd)
+		m.send(f.Cmd, append([]byte{0xC1}, make([]byte, 16)...)...) // what they mean is not known
 		m.send(machineInfo, information()...)
 		if !m.behavior.NoStateReport {
 			m.reportState()
 		}
+		m.send(unexplained, 0xC1)
 
 	case dose:
 		if len(p) != 13 || p[0] != 1 {
@@ -522,7 +530,8 @@ func (m *Machine) handle(f protocol.Frame, raw []byte) error {
 		if !bytes.Equal(p, one) {
 			return badPayload
 		}
-		if m.state == confirm || m.brewing() {
+		m.ack(f.Cmd)
+		if m.state == armed || m.state == confirm || m.brewing() {
 			m.setState(m.idle())
 		}
 
@@ -561,8 +570,6 @@ func (m *Machine) load(code uint16, r recipeBytes) {
 	switch {
 	case m.readyAt.IsZero() || now.Before(m.readyAt): // rushed
 	case m.state == confirm || m.state == saving || m.brewing():
-	case m.auto && !m.behavior.AutoTakesLoads:
-		m.setState(autoIdle)
 	// The ratio byte is ten times water over dose. Which way the machine
 	// rounds an exact half is not known, so either will do.
 	case m.dose == 0 || 2*max(r.ratio*m.dose-10*r.ml, 10*r.ml-r.ratio*m.dose) > m.dose:

@@ -14,6 +14,7 @@ every fact names where it came from.
 |-----|--------|
 | **[B]** | <https://github.com/Janczykkkko/xbloom-ble> (read at commit `1ce4110`). The file is named after the tag, for example [B protocol.py]. |
 | **[A]** | <https://github.com/matthewnitschke/xbloom-api-doc> (read at commit `82fe6d8`). Example: [A command-frame.md]. |
+| **[M]** | Measured by this project on its own machine. |
 
 [A] also relays facts from <https://github.com/fhenwood/PyBloom> (marked
 "PyBloom" below), and [B]'s cloud code says it follows
@@ -298,8 +299,8 @@ acknowledgement.
 
 **Mode.** [A]'s command line tool description says it switches to Pro mode
 before loading because Auto mode rejects writes with state `0x41`. Its code, and
-[B]'s loading code, send no mode switch. Whether a load works in Auto mode is
-untested by us.
+[B]'s loading code, send no mode switch. None is needed: a load sent in Auto
+mode (state `0x41`) goes to armed (`0x1F`) without one. [M]
 
 ### Example recipe
 
@@ -423,7 +424,9 @@ leaves out `0x10` and `0x23`, which are brewing.
 **This project's rule:** send start only if the last state seen is `0x1E`. On
 `0x10`, `0x23`, `0x24` or silence, do not send it.
 
-Cancel aborts a committed or running brew.
+Cancel aborts a committed or running brew. Sent while the machine is armed, it is
+acknowledged and takes the machine back to its resting state, `0x41` in Auto
+mode. [M]
 
 ## Dial presets
 
@@ -533,7 +536,6 @@ This response shape comes from [B]'s reading code. We have no recorded response.
 
 - Whether anything can read the dial presets (above).
 - The meaning of `0x1FA8`.
-- Whether a recipe loads in Auto mode.
 - Whether the machine sleeps, and whether a held connection keeps it awake.
 - What `ffe3` carries, and the brew progress notifications.
 - The bytes for the "RT" and "BP" temperatures.

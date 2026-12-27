@@ -48,6 +48,7 @@ func (r *rig) connect() {
 	if err := r.m.Connect(context.Background()); err != nil {
 		r.t.Fatal(err)
 	}
+	r.events() // what it says unasked
 }
 
 func (r *rig) write(frames ...[]byte) {
@@ -124,7 +125,7 @@ func TestHandshake(t *testing.T) {
 			t.Errorf("firmware = %q", e.Firmware)
 		}
 	}
-	want := []protocol.Kind{protocol.KindAck, protocol.KindAck, protocol.KindMachineInfo, protocol.KindState}
+	want := []protocol.Kind{protocol.KindAck, protocol.KindAck, protocol.KindMachineInfo, protocol.KindState, protocol.KindOther}
 	if !slices.Equal(kinds, want) {
 		t.Errorf("kinds = %v, want %v", kinds, want)
 	}
@@ -180,6 +181,96 @@ func TestCancel(t *testing.T) {
 	r.states()
 	r.write(protocol.Cancel())
 	r.wantStates("01")
+}
+
+// Measured on a real machine.
+func TestLoadInAutoModeAndCancelFromArmed(t *testing.T) {
+	for _, auto := range []bool{false, true} {
+		r, rest := newRig(t), "01"
+		if auto {
+			r.m.StartInAuto()
+			rest = "41"
+		}
+		r.connect()
+		r.load()
+		r.wantStates(rest + " 1d 1f")
+		r.write(protocol.Cancel())
+		got := r.events()
+		if len(got) != 2 || got[0].Kind != protocol.KindAck || got[0].Cmd != 0x9E47 || got[1].Kind != protocol.KindState || fmt.Sprintf("%02x", got[1].Raw) != rest {
+			t.Errorf("after cancel: %+v, want an acknowledgement and state %s", got, rest)
+		}
+		if r.m.Auto() != auto {
+			t.Error("the mode changed")
+		}
+		r.write(protocol.Commit())
+		r.wantStates("")
+	}
+}
+
+func TestReportsItsStateUnasked(t *testing.T) {
+	r := newRig(t)
+	r.m.StartInAuto()
+	if err := r.m.Connect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r.wantStates("1d 41")
+	r.m.SetState(0x10)
+	r.m.DropLink()
+	if err := r.m.Connect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r.wantStates("10")
+}
+
+func TestHandshakeAcknowledgementCarriesData(t *testing.T) {
+	r := newRig(t)
+	r.connect()
+	r.write(protocol.StatusQuery())
+	f, err := protocol.Decode(<-r.m.Notifications())
+	if err != nil || f.Cmd != 0x1F56 || len(f.Payload) != 1+16 {
+		t.Errorf("frame = %+v, %v", f, err)
+	}
+}
+
+// Run carries on from a state that a test sets, from that moment.
+func TestRunGoesOnFromSetState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clock := fakemachine.NewClock(start, synctest.Wait)
+		r := &rig{t, clock, fakemachine.New(clock, t.Errorf)}
+		r.m.Set(func(b *fakemachine.Behavior) { b.BrewTime = 20 * time.Second; b.CommitPause = 3 * time.Second })
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { r.m.Run(ctx); close(done) }()
+		clock.Advance(time.Hour)
+		r.connect()
+		for _, step := range []struct {
+			state byte
+			lasts time.Duration
+			next  string
+		}{
+			{0x1E, 3 * time.Second, "22"}, {0x22, 5 * time.Second, "10"}, {0x10, 15 * time.Second, "24"}, {0x24, 5 * time.Second, "01"},
+		} {
+			r.m.SetState(step.state)
+			r.states()
+			clock.Advance(step.lasts - time.Second)
+			r.wantStates("")
+			clock.Advance(time.Second + 200*time.Millisecond)
+			r.wantStates(step.next)
+		}
+		cancel()
+		<-done
+	})
+}
+
+func TestCommitPauseWithoutRunStays(t *testing.T) {
+	r := newRig(t)
+	r.m.Set(func(b *fakemachine.Behavior) { b.CommitPause = time.Second })
+	r.connect()
+	r.load()
+	r.states()
+	r.write(protocol.Commit())
+	r.clock.Advance(time.Hour)
+	r.wantStates("1e")
 }
 
 func TestCommitAndStartOutOfPlaceDoNothing(t *testing.T) {
@@ -424,8 +515,8 @@ func TestMuteAndJoined(t *testing.T) {
 	r.m.Set(func(b *fakemachine.Behavior) { b.Joined = true })
 	r.connect()
 	r.write(protocol.StatusQuery())
-	if n := len(protocol.Split(<-r.m.Notifications())); n != 3 {
-		t.Errorf("%d frames in the packet, want 3", n)
+	if n := len(protocol.Split(<-r.m.Notifications())); n != 4 {
+		t.Errorf("%d frames in the packet, want 4", n)
 	}
 	r.m.Set(func(b *fakemachine.Behavior) { b.Mute = true })
 	r.write(protocol.StatusQuery())

@@ -19,7 +19,9 @@ type session struct {
 	dead    atomic.Bool
 	once    sync.Once
 	lost    chan func()
-	entered int64 // when its Connect entered the Lifecycle, in the race test
+	entered int64        // when its Connect entered the Lifecycle, in the race test
+	fails   atomic.Int32 // how many more calls to Close fail
+	closes  atomic.Int32
 }
 
 func newTestSession() *session {
@@ -32,9 +34,15 @@ func (s *session) Watch(lost func()) { s.lost <- lost }
 func (s *session) Close() error {
 	s.once.Do(func() { close(s.closing) })
 	<-s.release
+	s.closes.Add(1)
+	if s.fails.Add(-1) >= 0 {
+		return errStillThere
+	}
 	s.done.Store(true)
 	return nil
 }
+
+var errStillThere = errors.New("still connected")
 
 func giving(s Session) func(context.Context) (Session, error) {
 	return func(context.Context) (Session, error) { return s, nil }
@@ -397,4 +405,101 @@ func TestLifecycleRaces(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
+}
+
+func TestDisconnectTriesAgainAfterAFailedClose(t *testing.T) {
+	l := NewLifecycle(5*time.Second, 10*time.Millisecond)
+	s := connected(t, l)
+	s.fails.Store(2)
+	close(s.release)
+	for i := range 2 {
+		if err := l.Disconnect(); !errors.Is(err, errStillThere) {
+			t.Fatalf("Disconnect %d = %v, want the failure", i+1, err)
+		}
+	}
+	if l.Current() != nil {
+		t.Error("a session being given up is still current")
+	}
+	if err := l.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if n := s.closes.Load(); n != 3 || !s.done.Load() {
+		t.Errorf("closed %d times, done %v", n, s.done.Load())
+	}
+	if err := l.Disconnect(); err != nil || s.closes.Load() != 3 {
+		t.Errorf("Disconnect with nothing left = %v after %d closes", err, s.closes.Load())
+	}
+}
+
+func TestACloseThatFailsAfterTheBoundIsNotForgotten(t *testing.T) {
+	l := NewLifecycle(20*time.Millisecond, 10*time.Millisecond)
+	s := connected(t, l)
+	s.fails.Store(1)
+	if err := l.Disconnect(); !errors.Is(err, ErrTeardownTimeout) {
+		t.Fatalf("Disconnect = %v, want ErrTeardownTimeout", err)
+	}
+	close(s.release)
+	if err := l.Disconnect(); err == nil && !s.done.Load() {
+		t.Fatal("Disconnect returned nil with the session still there")
+	}
+	if err := l.Disconnect(); err != nil || !s.done.Load() {
+		t.Errorf("Disconnect = %v, done %v", err, s.done.Load())
+	}
+}
+
+func TestNoDisconnectSucceedsWhileTheCloseFails(t *testing.T) {
+	l := NewLifecycle(5*time.Second, 10*time.Millisecond)
+	s := connected(t, l)
+	s.fails.Store(1000)
+	result := make(chan error, 2)
+	go func() { result <- l.Disconnect() }()
+	within(t, s.closing, "teardown")
+	go func() { result <- l.Disconnect() }()
+	if !pending(result) {
+		t.Fatal("Disconnect did not wait")
+	}
+	close(s.release)
+	for range 2 {
+		if err := within(t, result, "Disconnect"); !errors.Is(err, errStillThere) {
+			t.Errorf("Disconnect = %v, want the failure", err)
+		}
+	}
+}
+
+func TestConnectFirstClosesWhatIsLeft(t *testing.T) {
+	l := NewLifecycle(5*time.Second, 10*time.Millisecond)
+	old := connected(t, l)
+	old.fails.Store(2)
+	close(old.release)
+	l.Disconnect()
+	attempt := func(context.Context) (Session, error) {
+		if !old.done.Load() {
+			t.Error("attempt began with the old connection still there")
+		}
+		return newTestSession(), nil
+	}
+	if err := l.Connect(context.Background(), attempt); !errors.Is(err, ErrBusy) || !errors.Is(err, errStillThere) {
+		t.Fatalf("Connect = %v, want ErrBusy and the failure", err)
+	}
+	if err := l.Connect(context.Background(), attempt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An attempt can fail and leave a connection behind.
+func TestConnectTearsDownWhatAFailedAttemptLeaves(t *testing.T) {
+	l := NewLifecycle(5*time.Second, 10*time.Millisecond)
+	s := newTestSession()
+	s.fails.Store(1)
+	close(s.release)
+	failed := errors.New("no such service")
+	err := l.Connect(context.Background(), func(context.Context) (Session, error) { return s, failed })
+	if !errors.Is(err, failed) {
+		t.Fatalf("Connect = %v", err)
+	}
+	for l.Disconnect() != nil {
+	}
+	if !s.done.Load() {
+		t.Error("the connection was left open")
+	}
 }

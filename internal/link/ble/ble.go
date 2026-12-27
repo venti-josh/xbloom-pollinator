@@ -149,7 +149,6 @@ type conn struct {
 	subscribed    bool
 	stop          chan struct{}
 	once          sync.Once
-	closeErr      error
 }
 
 func (c *conn) Stream() *link.Stream { return c.stream }
@@ -177,7 +176,8 @@ func (c *conn) Watch(lost func()) {
 }
 
 // Close turns off the subscription, disconnects and waits for the system to
-// say the device has gone.
+// say the device has gone. If it has not, it returns an error and may be called
+// again; the Lifecycle never calls it twice at once.
 func (c *conn) Close() error {
 	c.once.Do(func() {
 		close(c.stop)
@@ -187,18 +187,23 @@ func (c *conn) Close() error {
 		if c.subscribed && runtime.GOOS != "darwin" {
 			c.notify.EnableNotifications(nil)
 		}
-		if err := c.device.Disconnect(); err != nil && c.Alive() {
-			c.closeErr = fmt.Errorf("ble: disconnect: %w", err)
-		}
-		// CoreBluetooth only asks for the disconnection.
-		for range 20 {
-			if !c.Alive() {
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
 	})
-	return c.closeErr
+	err := c.device.Disconnect()
+	// CoreBluetooth only asks for the disconnection.
+	for range 20 {
+		if !c.Alive() {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	switch {
+	case !c.Alive():
+		return nil
+	case err != nil:
+		return fmt.Errorf("ble: disconnect: %w", err)
+	default:
+		return errors.New("ble: the device is still connected after disconnecting")
+	}
 }
 
 // Transport is the machine over Bluetooth. It implements link.Transport.
@@ -234,17 +239,17 @@ func (t *Transport) current() *conn {
 func (t *Transport) Connect(ctx context.Context) error {
 	return t.life.Connect(ctx, func(ctx context.Context) (link.Session, error) {
 		c, err := t.attempt(ctx)
-		if err != nil {
-			return nil, err
+		if c == nil {
+			return nil, err // not a nil *conn, which would not be a nil Session
 		}
-		return c, nil
+		return c, err
 	})
 }
 
 // attempt connects to the address used last and, if that fails, scans for the
 // machine in the same attempt. If ctx ran out on the address, the next attempt
 // scans straight away; after a scan that found nothing, the next one tries the
-// address again.
+// address again. A connection returned with an error still has to be closed.
 func (t *Transport) attempt(ctx context.Context) (*conn, error) {
 	if err := enable(); err != nil {
 		return nil, err
@@ -261,7 +266,10 @@ func (t *Transport) attempt(ctx context.Context) (*conn, error) {
 			return c, nil
 		}
 		if ctx.Err() != nil {
-			return nil, err
+			return c, err
+		}
+		if c != nil && c.Close() != nil {
+			return c, err
 		}
 	}
 	var address bluetooth.Address
@@ -288,8 +296,9 @@ func (t *Transport) remember(a bluetooth.Address) {
 	t.known, t.direct = &a, true
 }
 
-// dial connects and subscribes. On error nothing is left connected.
-func (t *Transport) dial(ctx context.Context, address bluetooth.Address) (_ *conn, err error) {
+// dial connects and subscribes. If it fails after connecting it returns the
+// connection too, for the caller to close.
+func (t *Transport) dial(ctx context.Context, address bluetooth.Address) (*conn, error) {
 	// The library gives up after 10 s on macOS by cancelling, and then waits
 	// for CoreBluetooth to answer the cancel, which it may never do. Reset
 	// ends that wait.
@@ -307,31 +316,22 @@ func (t *Transport) dial(ctx context.Context, address bluetooth.Address) (_ *con
 	if device == (bluetooth.Device{}) {
 		return nil, errors.New("ble: connect: refused")
 	}
-	c := &conn{device: device, stop: make(chan struct{})}
-	defer func() {
-		if err != nil {
-			c.Close()
-			if c.stream != nil {
-				c.stream.Close()
-			}
-		}
-	}()
+	stream := link.NewStream(link.Buffer)
+	c := &conn{device: device, stream: stream, stop: make(chan struct{})}
 
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return c, err
 	}
 	services, err := device.DiscoverServices([]bluetooth.UUID{uuid(protocol.ServiceUUID)})
 	if err != nil {
-		return nil, fmt.Errorf("ble: find the service: %w", err)
+		return c, fmt.Errorf("ble: find the service: %w", err)
 	}
 	chars, err := services[0].DiscoverCharacteristics([]bluetooth.UUID{uuid(protocol.WriteCharUUID), uuid(protocol.NotifyCharUUID)})
 	if err != nil {
-		return nil, fmt.Errorf("ble: find the characteristics: %w", err)
+		return c, fmt.Errorf("ble: find the characteristics: %w", err)
 	}
 	c.write, c.notify = chars[0], chars[1]
 
-	stream := link.NewStream(link.Buffer)
-	c.stream = stream
 	var warned atomic.Bool
 	// Set before subscribing, because a failed subscription needs undoing too.
 	c.subscribed = true
@@ -344,12 +344,9 @@ func (t *Transport) dial(ctx context.Context, address bluetooth.Address) (_ *con
 		}
 	})
 	if err != nil {
-		return nil, fmt.Errorf("ble: subscribe: %w", err)
+		return c, fmt.Errorf("ble: subscribe: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return c, nil
+	return c, ctx.Err()
 }
 
 // maxWrite is the longest write the connection takes in one piece, or 0 if the

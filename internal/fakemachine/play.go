@@ -24,16 +24,38 @@ func (m *Machine) Run(ctx context.Context) {
 	}
 }
 
+// schedule is when, after a brew began, it starts to pour and is ready. No state
+// is sent while it grinds.
+func (m *Machine) schedule() (pour, done time.Duration) {
+	total := m.behavior.BrewTime
+	if total <= 0 {
+		total = brewTime
+	}
+	return total / 4, total
+}
+
+// placeInBrew sets the clock of the brew to the beginning of a state.
+func (m *Machine) placeInBrew(code byte) {
+	pour, done := m.schedule()
+	var into time.Duration
+	switch code {
+	case confirm, starting:
+	case pouring:
+		into = pour
+	case ready:
+		into = done
+	default:
+		return
+	}
+	m.brewSince, m.brewDose = m.clock.Now().Add(-into), m.dose
+}
+
 func (m *Machine) play() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	defer m.flush()
 
-	total := m.behavior.BrewTime
-	if total <= 0 {
-		total = brewTime
-	}
-	grind := total / 4 // silent: no state is sent while it grinds
+	grind, total := m.schedule()
 	since := m.clock.Now().Sub(m.brewSince)
 	switch {
 	case m.state == confirm && !m.behavior.CommitWaits && since >= m.behavior.CommitPause:

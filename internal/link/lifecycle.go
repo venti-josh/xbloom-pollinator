@@ -17,7 +17,8 @@ type Session interface {
 	// Watch calls lost if the connection goes, and returns once it has or once
 	// Close has been called.
 	Watch(lost func())
-	// Close tears the connection down and returns when that is done.
+	// Close tears the connection down and returns when that is done, or with an
+	// error if the connection may still be there. It is then called again.
 	Close() error
 }
 
@@ -29,13 +30,15 @@ type Lifecycle struct {
 	bound time.Duration // the longest to wait for a teardown
 	grace time.Duration // for an attempt to report after its context ends
 
-	mu      sync.Mutex
-	current Session
-	stream  *Stream // of the latest session
-	pending int     // attempts and teardowns running
-	idle    chan struct{}
-	asked   uint64 // how often Disconnect has been called
-	leaving int    // calls to Disconnect still running
+	mu          sync.Mutex
+	current     Session
+	stream      *Stream // of the latest session
+	unclosed    Session // its Close failed, so it may still be connected
+	unclosedErr error
+	pending     int // attempts and teardowns running
+	idle        chan struct{}
+	asked       uint64 // how often Disconnect has been called
+	leaving     int    // calls to Disconnect still running
 
 	// For tests, both called with mu held: a Connect has arrived, and a
 	// Disconnect has stopped refusing them.
@@ -65,10 +68,10 @@ func (l *Lifecycle) end() {
 
 // teardown closes s in the background. The caller holds mu. The stream is
 // closed last, so that a reader learns of the end only once it is safe to
-// reconnect, unless the teardown outlasts the bound.
-func (l *Lifecycle) teardown(s Session) <-chan error {
+// reconnect, unless the teardown outlasts the bound. A session that fails to
+// close is kept, for the next Connect or Disconnect to try again.
+func (l *Lifecycle) teardown(s Session) {
 	l.begin()
-	result := make(chan error, 1)
 	go func() {
 		closed := make(chan error, 1)
 		go func() { closed <- s.Close() }()
@@ -80,12 +83,22 @@ func (l *Lifecycle) teardown(s Session) <-chan error {
 			s.Stream().Close()
 			err = <-closed
 		}
-		result <- err
 		l.mu.Lock()
 		defer l.mu.Unlock()
+		if err != nil {
+			l.unclosed, l.unclosedErr = s, err
+		}
 		l.end()
 	}()
-	return result
+}
+
+// retry closes again what failed to close, if nothing else is running. It needs
+// mu.
+func (l *Lifecycle) retry() {
+	if s := l.unclosed; s != nil && l.pending == 0 {
+		l.unclosed, l.unclosedErr = nil, nil
+		l.teardown(s)
+	}
 }
 
 // lost tears down s if it is still the connection.
@@ -117,7 +130,9 @@ func (l *Lifecycle) Notifications() <-chan []byte {
 
 // Connect makes a connection with attempt, unless there is a live one. It waits
 // for what is still running, as long as ctx allows. An attempt that outlives
-// ctx is left to finish and then torn down.
+// ctx is left to finish and then torn down, and so is a session that attempt
+// returns along with an error. If an earlier session failed to close, Connect
+// tries that once more, and fails with ErrBusy if it is still there.
 func (l *Lifecycle) Connect(ctx context.Context, attempt func(context.Context) (Session, error)) error {
 	l.mu.Lock()
 	if l.entered != nil {
@@ -129,6 +144,7 @@ func (l *Lifecycle) Connect(ctx context.Context, attempt func(context.Context) (
 	if leaving > 0 {
 		return ErrDisconnected
 	}
+	retried := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -149,7 +165,16 @@ func (l *Lifecycle) Connect(ctx context.Context, attempt func(context.Context) (
 			continue
 		}
 		if l.pending == 0 {
-			break // still locked
+			if l.unclosed == nil {
+				break // still locked
+			}
+			if retried {
+				err := l.unclosedErr
+				l.mu.Unlock()
+				return fmt.Errorf("%w: %w", ErrBusy, err)
+			}
+			retried = true
+			l.retry()
 		}
 		idle := l.idle
 		l.mu.Unlock()
@@ -171,6 +196,9 @@ func (l *Lifecycle) Connect(ctx context.Context, attempt func(context.Context) (
 		defer l.end()
 		switch {
 		case err != nil:
+			if s != nil {
+				l.teardown(s)
+			}
 		case abandoned || ctx.Err() != nil || l.asked != asked:
 			if err = ctx.Err(); err == nil {
 				err = ErrDisconnected
@@ -209,6 +237,7 @@ func (l *Lifecycle) Connect(ctx context.Context, attempt func(context.Context) (
 // for any attempt still running. An attempt that succeeds meanwhile is undone,
 // and a Connect that is waiting, or arrives before Disconnect returns, fails.
 // So after a nil return there is no connection until Connect is called again.
+// It fails if the session's Close does; calling it again tries that again.
 func (l *Lifecycle) Disconnect() error {
 	bound := time.After(l.bound)
 	l.mu.Lock()
@@ -222,10 +251,11 @@ func (l *Lifecycle) Disconnect() error {
 			l.left()
 		}
 	}()
-	var result <-chan error
 	if s := l.current; s != nil {
 		l.current = nil
-		result = l.teardown(s)
+		l.teardown(s)
+	} else {
+		l.retry()
 	}
 	for l.pending > 0 {
 		idle := l.idle
@@ -237,11 +267,8 @@ func (l *Lifecycle) Disconnect() error {
 		}
 		l.mu.Lock()
 	}
-	l.mu.Unlock()
-	if result != nil {
-		return <-result
-	}
-	return nil
+	defer l.mu.Unlock()
+	return l.unclosedErr
 }
 
 // Unstick runs call. If it has not returned after d, it runs unstick, which

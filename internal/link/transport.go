@@ -34,14 +34,16 @@ type Transport interface {
 	Connect(ctx context.Context) error
 	// Write sends one frame as a write without response: success means the
 	// frame was handed to the Bluetooth stack, not that the machine got it. If
-	// ctx has already ended it sends nothing.
+	// ctx has already ended it sends nothing. After an error the frame counts as
+	// not sent.
 	Write(ctx context.Context, b []byte) error
 	// Notifications returns the current connection's packets; one packet may
 	// hold several frames (protocol.Split). Each connection has a new channel,
 	// valid once Connect has returned and closed when the connection ends. A
 	// reader that falls behind loses packets.
 	Notifications() <-chan []byte
-	// Disconnect ends the connection, if there is one.
+	// Disconnect ends the connection, if there is one. After an error the
+	// machine may still be connected, and calling it again tries again.
 	Disconnect() error
 }
 
