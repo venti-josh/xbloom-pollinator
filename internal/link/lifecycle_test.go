@@ -19,6 +19,7 @@ type session struct {
 	dead    atomic.Bool
 	once    sync.Once
 	lost    chan func()
+	entered int64 // when its Connect entered the Lifecycle, in the race test
 }
 
 func newTestSession() *session {
@@ -258,33 +259,142 @@ func TestUnstick(t *testing.T) {
 	}
 }
 
-// Run with -race: drops, connects and disconnects from several goroutines.
+// A Connect that is waiting for a teardown when Disconnect is called must not
+// connect afterwards.
+func TestDisconnectStopsAConnectThatIsWaiting(t *testing.T) {
+	l := NewLifecycle(5*time.Second, 10*time.Millisecond)
+	old := connected(t, l)
+	within(t, old.lost, "the watcher")()
+
+	connect := make(chan error, 1)
+	go func() {
+		connect <- l.Connect(context.Background(), func(context.Context) (Session, error) {
+			t.Error("attempt began although Disconnect was called")
+			s := newTestSession()
+			close(s.release)
+			return s, nil
+		})
+	}()
+	if !pending(connect) {
+		t.Fatal("Connect did not wait for the teardown")
+	}
+	disconnect := make(chan error, 1)
+	go func() { disconnect <- l.Disconnect() }()
+	if !pending(disconnect) {
+		t.Fatal("Disconnect did not wait for the teardown")
+	}
+	close(old.release)
+	if err := within(t, disconnect, "Disconnect"); err != nil {
+		t.Fatal(err)
+	}
+	if err := within(t, connect, "Connect"); !errors.Is(err, ErrDisconnected) {
+		t.Errorf("Connect = %v, want ErrDisconnected", err)
+	}
+	if l.Current() != nil {
+		t.Error("Disconnect returned nil and there is a session")
+	}
+}
+
+func TestConnectArrivingDuringDisconnect(t *testing.T) {
+	l := NewLifecycle(5*time.Second, 10*time.Millisecond)
+	old := connected(t, l)
+	disconnect := make(chan error, 1)
+	go func() { disconnect <- l.Disconnect() }()
+	within(t, old.closing, "teardown")
+
+	connect := make(chan error, 1)
+	go func() {
+		connect <- l.Connect(context.Background(), func(context.Context) (Session, error) {
+			t.Error("attempt began during a Disconnect")
+			s := newTestSession()
+			close(s.release)
+			return s, nil
+		})
+	}()
+	if err := within(t, connect, "Connect to be refused"); !errors.Is(err, ErrDisconnected) {
+		t.Errorf("Connect = %v, want ErrDisconnected", err)
+	}
+	close(old.release)
+	if err := within(t, disconnect, "Disconnect"); err != nil {
+		t.Fatal(err)
+	}
+	if l.Current() != nil {
+		t.Error("Disconnect returned nil and there is a session")
+	}
+	// A Connect called after it returned works.
+	if s := connected(t, l); l.Current() != s {
+		t.Error("cannot connect again")
+	} else {
+		close(s.release)
+	}
+}
+
+type enteredKey struct{}
+
+// Run with -race: drops, slow teardowns, connects and disconnects at once.
+// After Disconnect returns nil, the only session there may be is one from a
+// Connect that arrived after it had finished.
 func TestLifecycleRaces(t *testing.T) {
 	l := NewLifecycle(5*time.Second, time.Millisecond)
+	var clock atomic.Int64
+	// Stamps each Connect at the moment it enters, under the Lifecycle's lock.
+	l.entered = func(ctx context.Context) {
+		if at, ok := ctx.Value(enteredKey{}).(*atomic.Int64); ok {
+			at.Store(clock.Add(1))
+		}
+	}
+	var returned int64 // when the last Disconnect stopped refusing connects
+	l.left = func() { returned = clock.Add(1) }
+	connect := func() {
+		var at atomic.Int64
+		ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), enteredKey{}, &at), time.Second)
+		defer cancel()
+		l.Connect(ctx, func(context.Context) (Session, error) {
+			s := newTestSession()
+			s.entered = at.Load()
+			time.AfterFunc(100*time.Microsecond, func() { close(s.release) }) // a slow teardown
+			return s, nil
+		})
+	}
+	drop := func() {
+		if s, ok := l.Current().(*session); ok {
+			select {
+			case lost := <-s.lost:
+				lost()
+			default:
+			}
+		}
+	}
+
 	var wg sync.WaitGroup
-	for range 4 {
+	stop := make(chan struct{})
+	for _, work := range []func(){connect, connect, connect, drop} {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for range 50 {
-				s := newTestSession()
-				close(s.release)
-				ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-				if l.Connect(ctx, giving(s)) == nil {
-					select {
-					case lost := <-s.lost:
-						go lost()
-					default:
-					}
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					work()
+					l.Notifications()
+					time.Sleep(20 * time.Microsecond)
 				}
-				cancel()
-				l.Notifications()
-				l.Disconnect()
 			}
 		}()
 	}
-	wg.Wait()
-	if err := l.Disconnect(); err != nil || l.Current() != nil {
-		t.Errorf("Disconnect = %v, current %v", err, l.Current())
+	for range 500 {
+		time.Sleep(200 * time.Microsecond)
+		if err := l.Disconnect(); err != nil {
+			t.Errorf("Disconnect = %v", err)
+			break
+		}
+		if s, ok := l.Current().(*session); ok && s.entered < returned {
+			t.Errorf("Disconnect returned nil with a session from an earlier Connect")
+			break
+		}
 	}
+	close(stop)
+	wg.Wait()
 }

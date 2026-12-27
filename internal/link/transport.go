@@ -19,6 +19,8 @@ var (
 	ErrBusy = errors.New("link: an earlier connection attempt or teardown has not finished")
 	// ErrNotFound is wrapped by Connect when no machine was seen.
 	ErrNotFound = errors.New("link: machine not found")
+	// ErrDisconnected is returned by a Connect that Disconnect overtook.
+	ErrDisconnected = errors.New("link: disconnected while connecting")
 	// ErrTeardownTimeout is returned by Disconnect when the Bluetooth stack did
 	// not finish in time, so the machine may still be connected.
 	ErrTeardownTimeout = errors.New("link: disconnection did not finish; the machine may still be connected")

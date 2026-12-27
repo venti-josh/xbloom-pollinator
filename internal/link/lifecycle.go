@@ -2,7 +2,6 @@ package link
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -36,6 +35,12 @@ type Lifecycle struct {
 	pending int     // attempts and teardowns running
 	idle    chan struct{}
 	asked   uint64 // how often Disconnect has been called
+	leaving int    // calls to Disconnect still running
+
+	// For tests, both called with mu held: a Connect has arrived, and a
+	// Disconnect has stopped refusing them.
+	entered func(context.Context)
+	left    func()
 }
 
 // NewLifecycle returns a Lifecycle with no connection.
@@ -110,12 +115,20 @@ func (l *Lifecycle) Notifications() <-chan []byte {
 	return l.stream.C()
 }
 
-var errDisconnected = errors.New("link: disconnected while connecting")
-
 // Connect makes a connection with attempt, unless there is a live one. It waits
 // for what is still running, as long as ctx allows. An attempt that outlives
 // ctx is left to finish and then torn down.
 func (l *Lifecycle) Connect(ctx context.Context, attempt func(context.Context) (Session, error)) error {
+	l.mu.Lock()
+	if l.entered != nil {
+		l.entered(ctx)
+	}
+	// Disconnect wins over every Connect that was called before it returned.
+	asked, leaving := l.asked, l.leaving
+	l.mu.Unlock()
+	if leaving > 0 {
+		return ErrDisconnected
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -127,6 +140,10 @@ func (l *Lifecycle) Connect(ctx context.Context, attempt func(context.Context) (
 			l.lost(s)
 		}
 		l.mu.Lock()
+		if l.asked != asked {
+			l.mu.Unlock()
+			return ErrDisconnected
+		}
 		if l.current != nil {
 			l.mu.Unlock()
 			continue
@@ -143,7 +160,6 @@ func (l *Lifecycle) Connect(ctx context.Context, attempt func(context.Context) (
 		}
 	}
 	l.begin()
-	asked := l.asked
 	l.mu.Unlock()
 
 	done := make(chan error, 1)
@@ -157,7 +173,7 @@ func (l *Lifecycle) Connect(ctx context.Context, attempt func(context.Context) (
 		case err != nil:
 		case abandoned || ctx.Err() != nil || l.asked != asked:
 			if err = ctx.Err(); err == nil {
-				err = errDisconnected
+				err = ErrDisconnected
 			}
 			l.teardown(s) // counted before this attempt ends
 		default:
@@ -190,11 +206,22 @@ func (l *Lifecycle) Connect(ctx context.Context, attempt func(context.Context) (
 }
 
 // Disconnect tears down the connection and waits, up to the bound, for that and
-// for any attempt still running. An attempt that succeeds meanwhile is undone.
+// for any attempt still running. An attempt that succeeds meanwhile is undone,
+// and a Connect that is waiting, or arrives before Disconnect returns, fails.
+// So after a nil return there is no connection until Connect is called again.
 func (l *Lifecycle) Disconnect() error {
 	bound := time.After(l.bound)
 	l.mu.Lock()
 	l.asked++
+	l.leaving++
+	defer func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.leaving--
+		if l.left != nil {
+			l.left()
+		}
+	}()
 	var result <-chan error
 	if s := l.current; s != nil {
 		l.current = nil
