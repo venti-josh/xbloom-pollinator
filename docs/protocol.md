@@ -550,8 +550,9 @@ dial:
 - The machine then reports `0x43`, sends `0x2CF8` (marker `0xC2`), reports `0x25`,
   and is back at `0x41` about 4.5 s after the last slot was sent.
 - Two slots had flags `0x12`. The third, a recipe without grinding, had `0x15`.
-  The low half may be the share links' `cupType` (2 is Omni): a guess. We send
-  `0x12` for every slot.
+  In the app the first two recipes use the Omni dripper and the third the cup
+  type "Other", so the low half is most likely the cup type: 2 Omni, 5 other.
+  We send `0x12` for every slot.
 
 Our program still switches to Pro mode as [B] describes. Neither way has been
 tried from it on a real machine.
@@ -684,8 +685,8 @@ tea recipe is refused. Each of the first two is written in the recipe's notes.
 ## Unknown
 
 - Whether anything can read the dial presets (above).
-- What the flags `0x15` of a preset mean, and whether a preset written with `0x12`
-  brews the same without grinding.
+- The preset flags for an xPod and for tea, and what changes if a recipe for
+  another cup is written with `0x12`.
 - What the replies to 11506 and 11508, the `0x2D5D` frame, `0x1F4B` and the
   binary part of the machine information mean.
 - The meaning of `0x1FA8`.
