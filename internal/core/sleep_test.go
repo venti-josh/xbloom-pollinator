@@ -250,8 +250,11 @@ func TestCancelWhileTheMachineWakes(t *testing.T) {
 					t.Fatalf("sent %#04x", r.codes(before))
 				}
 			}
-			if after > 500*time.Millisecond && stop.err != nil {
-				t.Fatalf("cancel = %v", stop.err)
+			if stop.err != nil {
+				t.Fatalf("cancel after %v = %v, though no recipe was sent", after, stop.err)
+			}
+			if text := c.err.Error(); !strings.Contains(text, "No recipe was sent") && !strings.Contains(text, "were not changed") {
+				t.Fatalf("message = %q", text)
 			}
 		})
 	}
@@ -404,4 +407,222 @@ func TestCancelAndReleaseOfARestingMachine(t *testing.T) {
 			t.Fatalf("link = %v", l)
 		}
 	})
+}
+
+// A recipe that went out before, or a machine that was busy as it went to rest,
+// is not cleared by a cancel that nobody acknowledged.
+func TestAnUnconfirmedCancelStaysOne(t *testing.T) {
+	connected(t, func(r *rig) { // the recipe is out
+		c := r.brew("one")
+		for count(r.codes(0), cmdRecipe) == 0 {
+			r.clock.Advance(50 * time.Millisecond)
+			if len(r.m.Frames()) == handshakes+4 {
+				r.mute(true)
+			}
+		}
+		r.cancel().want(ErrCancelUnconfirmed)
+		c.want(ErrCancelled)
+	})
+	for _, code := range []byte{0x1F, 0x10, 0x0C} {
+		eachWrite(t, func(r *rig, write func(r *rig) *call) {
+			lieDown := r.lieDown()
+			r.setState(code)
+			lieDown()
+			r.set(func(b *fakemachine.Behavior) { b.Mute = true })
+			c := write(r)
+			r.cancel().want(ErrCancelUnconfirmed)
+			c.want(ErrCancelled)
+		})
+		eachWrite(t, func(r *rig, write func(r *rig) *call) { // and the link goes
+			lieDown := r.lieDown()
+			r.setState(code)
+			lieDown()
+			c := write(r)
+			r.set(func(b *fakemachine.Behavior) { b.Mute = true })
+			stop := r.cancel()
+			r.m.DropLink()
+			if stop.wait() == nil {
+				t.Fatal("confirmed without the machine")
+			}
+			c.want(ErrCancelled)
+		})
+		connected(t, func(r *rig) { // it takes the cancel, and says nothing more
+			r.setState(code)
+			r.rest()
+			r.filter(lose(0x41))
+			r.cancel().want(ErrCancelUnconfirmed)
+			r.filter(nil)
+			r.setState(0x41)
+			r.cancel().want(nil)
+		})
+	}
+}
+
+const handshakes = 2 // frames of a new connection
+
+// lieDown is how the machine went to rest.
+func (r *rig) lieDown() func() {
+	if r.o.Status().Machine.State == protocol.Asleep {
+		return r.sleep
+	}
+	return r.rest
+}
+
+// The machine goes to rest between the first frames of a write and what counts.
+func TestARestDuringAWrite(t *testing.T) {
+	stays := func(b *fakemachine.Behavior) { b.StaysAsleep = true }
+	for _, lieDown := range []func(*fakemachine.Machine){(*fakemachine.Machine).Rest, (*fakemachine.Machine).Sleep} {
+		connected(t, func(r *rig) {
+			r.set(stays)
+			c := r.brew("one")
+			r.clock.Advance(100 * time.Millisecond)
+			lieDown(r.m)
+			c.want(ErrNotReady)
+			if !strings.Contains(c.err.Error(), "did not wake") {
+				t.Fatalf("message = %q", c.err)
+			}
+			if n := count(r.codes(0), cmdRecipe); n != 0 {
+				t.Fatal("a recipe was sent")
+			}
+			r.wantOutcome(Refused)
+			r.wantLoaded(false)
+			r.wantSent(0, 0, 0)
+		})
+		for _, at := range []time.Duration{100 * time.Millisecond, 900 * time.Millisecond, 1400 * time.Millisecond} {
+			connected(t, func(r *rig) {
+				r.set(stays)
+				c := r.put("one", "two", "three")
+				r.clock.Advance(at)
+				lieDown(r.m)
+				err := c.wait()
+				if n := count(r.codes(0), cmdPreset); n != 0 {
+					t.Fatalf("%d presets sent", n)
+				}
+				if err == nil || strings.Contains(err.Error(), "Someone") {
+					t.Fatalf("err = %v", err)
+				}
+				r.wantDial(false, "", "", "")
+			})
+		}
+	}
+}
+
+// Of a machine whose rest was only read from the handshake, the next handshake
+// may say that it is ready. That is not a report.
+func TestAnInferredRestNeedsAReport(t *testing.T) {
+	connected(t, func(r *rig) {
+		r.set(func(b *fakemachine.Behavior) { b.NoStateReport = true })
+		first := true
+		r.filter(func(b []byte) [][]byte {
+			if f, err := protocol.Decode(b); err == nil && f.Cmd == cmdQuery && first {
+				first = false
+				f.Payload[len(f.Payload)-1] = 0x0A
+				return [][]byte{protocol.Encode(f)}
+			}
+			return [][]byte{b}
+		})
+		r.m.DropLink()
+		r.connect()
+		r.wantState(protocol.Resting)
+		before := len(r.m.Frames())
+		r.brew("one").want(ErrNotReady)
+		if st := r.o.Status(); st.Machine.State != protocol.AutoSelector || !st.StateInferred {
+			t.Fatalf("status = %+v", st)
+		}
+		r.wantOnlyWoken(before, 0)
+	})
+}
+
+// The connection that the machine was seen on is the one that it is woken on.
+func TestWakingIsForOneConnection(t *testing.T) {
+	connected(t, func(r *rig) {
+		r.sleep()
+		seen := r.o.Status()
+		r.m.DropLink()
+		r.connect()
+		r.sleep()
+		before := len(r.m.Frames())
+		o, err := r.s.begin(KindBrew)
+		must(t, err)
+		c := r.begin(func() error { _, err := r.s.wake(context.Background(), o, seen); return err })
+		c.want(ErrLinkLost)
+		r.s.end(o)
+		if sent := r.codes(before); len(sent) != 0 {
+			t.Fatalf("sent %#04x", sent)
+		}
+	})
+	eachWrite(t, func(r *rig, write func(r *rig) *call) { // both frames are out, and no report has come
+		r.set(func(b *fakemachine.Behavior) { b.NoStateReport = true })
+		c := write(r)
+		r.clock.Advance(4 * time.Second)
+		if !c.running() {
+			t.Fatalf("over already: %v", c.err)
+		}
+		r.m.DropLink()
+		c.want(ErrLinkLost)
+	})
+}
+
+// Whoever asked is gone, so not even the second frame goes out.
+func TestNobodyWaitsForTheMachineToWake(t *testing.T) {
+	for name, end := range map[string]struct {
+		how  func(r *rig, leave func())
+		want error
+	}{
+		"the caller leaves":  {func(_ *rig, leave func()) { leave() }, ErrCancelled},
+		"the service closes": {func(r *rig, _ func()) { r.stop(); r.stop = func() {} }, ErrClosed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			leftAlone(t, func(r *rig, _ func()) {
+				before := len(r.m.Frames())
+				ctx, leave := context.WithCancel(context.Background())
+				defer leave()
+				c := r.begin(func() error { return r.s.PutOnDial(ctx, [3]string{"one", "two", "three"}, "owner") })
+				r.clock.Advance(100 * time.Millisecond)
+				end.how(r, leave)
+				c.want(end.want)
+				if got := r.codes(before); !slices.Equal(got, []uint16{cmdSession}) {
+					t.Fatalf("sent %#04x", got)
+				}
+			})
+		})
+	}
+}
+
+// That it rests is no answer to a cancel.
+func TestARestIsNoAnswerToACancel(t *testing.T) {
+	leftAlone(t, func(r *rig, _ func()) {
+		r.setState(0x41)
+		r.rest()
+		r.filter(func(b []byte) [][]byte {
+			if f, err := protocol.Decode(b); err == nil && f.Cmd == cmdCancel {
+				return [][]byte{stateReport(0x0A)}
+			}
+			return [][]byte{b}
+		})
+		r.cancel().want(ErrCancelUnconfirmed)
+	})
+}
+
+func TestUnderway(t *testing.T) {
+	want := func(r *rig, kind Kind) {
+		r.Helper()
+		if got := r.s.Underway(); got != kind {
+			r.Fatalf("underway = %q, want %q", got, kind)
+		}
+	}
+	for name, kind := range map[string]Kind{"brew": KindBrew, "dial": KindDial} {
+		leftAlone(t, func(r *rig, _ func()) {
+			want(r, "")
+			c := writes[name](r)
+			r.clock.Advance(time.Second)
+			want(r, kind)
+			c.want(nil)
+			want(r, "")
+			o, err := r.s.begin(kindRelease)
+			must(t, err)
+			want(r, "")
+			r.s.end(o)
+		})
+	}
 }

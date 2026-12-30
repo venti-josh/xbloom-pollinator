@@ -28,7 +28,11 @@ func sleeps(s protocol.State) bool { return s == protocol.Resting || s == protoc
 func (s *Service) over(ctx context.Context, o *operation) error {
 	switch {
 	case o.ctx.Err() != nil:
-		return context.Cause(o.ctx)
+		why := context.Cause(o.ctx)
+		if o.kind == KindBrew && why == error(ErrCancelled) {
+			return ErrCancelled.saying("The brew was cancelled. No recipe was sent.")
+		}
+		return why
 	case s.ctx.Err() != nil:
 		return ErrClosed
 	case ctx.Err() != nil:
@@ -79,8 +83,10 @@ func (s *Service) wake(ctx context.Context, o *operation, asleep link.Status) (l
 			}
 		}
 		select {
-		case st, open := <-updates:
-			if !open || st.Link != link.Connected || !st.Since.Equal(asleep.Since) {
+		case st := <-updates:
+			// Every loss of the link arrives here. A closed channel gives a status
+			// that is not connected either.
+			if st.Link != link.Connected {
 				return st, errLostWaking.because(link.ErrLinkLost)
 			}
 			if state := st.Machine.State; !takesRecipe(state) && !sleeps(state) && state != protocol.Loading {

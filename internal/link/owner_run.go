@@ -372,7 +372,9 @@ func (r *runner) onDisconnected(err error) {
 // abandon forgets the connection and everything that was to be sent on it. The
 // status changes in one step, and before any Send returns.
 func (r *runner) abandon(next LinkState) {
-	r.update(func(s *Status) { s.Link, s.Machine, s.StateInferred, s.Note = next, protocol.Event{}, false, r.note() })
+	r.update(func(s *Status) {
+		s.Link, s.Machine, s.StateInferred, s.RestedFrom, s.Note = next, protocol.Event{}, false, protocol.Unknown, r.note()
+	})
 	if r.active != nil {
 		r.active.end(protocol.Event{}, ErrLinkLost)
 	}
@@ -460,6 +462,12 @@ func (r *runner) onEvent(e protocol.Event) {
 	}
 	weighed := r.update(func(s *Status) {
 		if e.HasState {
+			switch {
+			case !rests(e.State):
+				s.RestedFrom = protocol.Unknown
+			case !rests(was) && !s.StateInferred:
+				s.RestedFrom = was
+			}
 			s.Machine.State, s.Machine.Raw, s.Machine.ErrorCode = e.State, e.Raw, e.ErrorCode
 			s.StateInferred = e.Kind != protocol.KindState
 			if e.State == protocol.Asleep {

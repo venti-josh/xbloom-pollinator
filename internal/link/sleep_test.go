@@ -126,3 +126,49 @@ func TestARestEndsTheBrewNote(t *testing.T) {
 		})
 	}
 }
+
+func TestWhatAMachineRestedFrom(t *testing.T) {
+	want := func(r *rig, from, doing protocol.State) {
+		r.Helper()
+		synctest.Wait()
+		if s := r.o.Status(); s.RestedFrom != from || s.Doing() != doing {
+			r.Fatalf("rested from %v, doing %v, want %v, %v (%+v)", s.RestedFrom, s.Doing(), from, doing, s)
+		}
+	}
+	for code, from := range map[byte]protocol.State{
+		0x41: protocol.AutoSelector, 0x01: protocol.Idle, 0x24: protocol.Done, 0x1F: protocol.Armed, 0x0C: protocol.Error,
+		0x10: protocol.Brewing, 0x1E: protocol.AwaitingConfirm, 0x25: protocol.PresetsSaved, 0x77: protocol.Unknown,
+	} {
+		known := code == 0x41 || code == 0x01 || code == 0x24
+		doing := func(s protocol.State) protocol.State {
+			if known {
+				return s
+			}
+			return protocol.Unknown
+		}
+		owner(t, func(r *rig) {
+			r.connected()
+			r.m.SetState(code)
+			want(r, protocol.Unknown, from)
+			r.m.Rest()
+			want(r, from, doing(protocol.Resting))
+			r.m.Sleep()
+			want(r, from, doing(protocol.Asleep))
+			r.send(context.Background(), steps(protocol.SessionStart()), nil, 0).want(nil) // it says that it is awake
+			want(r, from, doing(protocol.Resting))
+			r.m.SetState(0x41)
+			want(r, protocol.Unknown, protocol.AutoSelector)
+			r.m.Rest()
+			want(r, protocol.AutoSelector, protocol.Resting)
+			r.m.DropLink()
+			want(r, protocol.Unknown, protocol.Unknown)
+		})
+	}
+	owner(t, func(r *rig) { // nothing was reported before, only acknowledged
+		r.m.Set(func(b *fakemachine.Behavior) { b.NoStateReport = true })
+		r.connected()
+		r.wantMachine(protocol.Idle, true)
+		r.m.Rest()
+		want(r, protocol.Unknown, protocol.Unknown)
+	})
+}

@@ -162,6 +162,17 @@ func (s *Service) end(o *operation) {
 	s.wg.Done()
 }
 
+// Underway returns the kind of a Brew or PutOnDial that has not returned, or "".
+// Its activity begins later, once the machine is awake and ready.
+func (s *Service) Underway() Kind {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.op == nil || s.op.kind == kindRelease {
+		return ""
+	}
+	return s.op.kind
+}
+
 func (s *Service) at(where string) {
 	if s.seam != nil {
 		s.seam(where)

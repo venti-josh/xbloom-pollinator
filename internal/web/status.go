@@ -66,13 +66,20 @@ type snapshot struct {
 	uncancelled   bool // it was not confirmed
 	cancelled     bool // it was, a moment ago
 	cancelledName string
-	// Calls from the page that have not returned. The core's activity begins a
-	// moment after a Brew or PutOnDial does.
+	// Calls that have not returned; of cancels, only those from the page. The core's
+	// activity begins some seconds after a Brew or PutOnDial if the machine has to
+	// wake.
 	starting, writing, cancelling bool
 }
 
 func (s *server) look() snapshot {
 	x := snapshot{now: s.now(), link: s.owner.Status(), starting: s.starting.Load() > 0, writing: s.writing.Load() > 0, cancelling: s.cancelling.Load() > 0}
+	switch s.svc.Underway() { // also from an agent
+	case core.KindBrew:
+		x.starting = true
+	case core.KindDial:
+		x.writing = true
+	}
 	x.activity, _ = s.svc.Activity() // before MayBeLoaded, which says why
 	x.loaded = s.svc.MayBeLoaded()
 	x.lost, x.pouring = s.svc.MayBePouring()
@@ -140,6 +147,7 @@ var stateNames = map[protocol.State]string{
 }
 
 func (x snapshot) view() Status {
+	x.link.Machine.State = x.link.Doing()
 	m := x.link.Machine
 	v := Status{Link: x.link.Link.String(), Machine: stateNames[m.State], Inferred: x.link.StateInferred}
 	connected := x.link.Link == link.Connected

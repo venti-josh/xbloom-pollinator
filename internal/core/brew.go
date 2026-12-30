@@ -95,6 +95,9 @@ func (b *brew) run(steps []protocol.Step) error {
 	if b.byHand() {
 		return ErrStartedAtMachine
 	}
+	if sleeps(b.s.owner.Status().Machine.State) {
+		return errNotAwake // the first frames would have woken it
+	}
 	b.loads = true
 	b.s.sendsRecipe(b.o)
 	var load sighting
@@ -257,6 +260,10 @@ func (b *brew) fail(err error) error {
 		b.s.finish(b.activity, Refused, ErrStartedAtMachine.Message)
 		return ErrStartedAtMachine
 	}
+	if err == error(errNotAwake) && why == nil { // the recipe was not sent
+		b.s.finish(b.activity, Refused, errNotAwake.Message)
+		return err
+	}
 
 	var known *Error
 	switch {
@@ -307,7 +314,9 @@ func (b *brew) lost(err error) error {
 // being made, whatever becomes of it: a brew that was asked for before it cannot
 // start after it. It returns nil once the machine is known not to be loaded,
 // counting down or brewing. A machine that then still reports a problem may go on
-// once it has water or beans, so that is ErrCancelUnconfirmed too.
+// once it has water or beans, so that is ErrCancelUnconfirmed too. If it only ended
+// a Brew or PutOnDial that had sent no recipe to a machine at rest, nothing is
+// loaded, whether the machine answers or not.
 //
 // It takes up to about ten seconds with a machine that does not answer. It does
 // not stop because ctx ends: whoever asked for it still wants it. While
@@ -327,7 +336,9 @@ func (s *Service) Cancel(_ context.Context) error {
 	case s.op != nil && s.op.kind != kindRelease:
 		s.op.cancel(ErrCancelled)
 	}
-	s.unfinished() // a brew that is over is not cancelled
+	atEase := s.inTheWay() == nil // first of all it ends a brew that is over, which is not cancelled
+	// Once a Brew has sent its recipe, that may be loaded: see sendsRecipe.
+	unsent := atEase && s.op != nil && s.op.kind != kindRelease && finished(s.owner.Status().Doing())
 	a := s.activity
 	if a != nil && a.Kind == KindBrew && a.Outcome == Running {
 		a.cancelling++
@@ -345,10 +356,13 @@ func (s *Service) Cancel(_ context.Context) error {
 	}()
 
 	err := s.halt()
-	if errors.Is(err, link.ErrTimeout) {
+	if errors.Is(err, link.ErrTimeout) && !unsent {
 		// A cancel that comes while the machine is arming does nothing, and it
 		// arms afterwards. Unlike start, a cancel can be repeated.
 		err = s.halt()
+	}
+	if st := s.owner.Status(); unsent && (st.Link != link.Connected || finished(st.Doing())) {
+		err = nil
 	}
 	if a != nil {
 		s.cancelled(a, err)
@@ -381,7 +395,7 @@ func (s *Service) halt() error {
 	// That it rests or sleeps counts as a state, but not as an answer: it does not
 	// say what became of a recipe.
 	var acknowledged, reported bool
-	atRest := func() bool { return harmless(s.owner.Status().Machine.State) }
+	atRest := func() bool { return harmless(s.owner.Status().Doing()) }
 	_, err := s.owner.Send(context.Background(), oneStep(protocol.Cancel()), func(e protocol.Event) bool {
 		switch {
 		case e.Kind == protocol.KindState && sleeps(e.State):
@@ -411,7 +425,7 @@ func (s *Service) halt() error {
 	switch st := s.owner.Status(); {
 	case st.Link != link.Connected:
 		return link.ErrLinkLost
-	case finished(st.Machine.State):
+	case finished(st.Doing()):
 		s.unload()
 	case st.Machine.State != protocol.Error:
 		return link.ErrTimeout // not confirmed, and worth another cancel
@@ -420,8 +434,8 @@ func (s *Service) halt() error {
 }
 
 // finished reports whether a machine in this state has nothing loaded or running.
-// That one which rests or sleeps has nothing loaded is not known: its callers have
-// a Cancel that it acknowledged, or an earlier report.
+// One that rests or sleeps does not say so itself: see link.Status.Doing, and
+// watchLoaded, which has seen it rest for long enough.
 func finished(s protocol.State) bool {
 	switch s {
 	case protocol.Idle, protocol.AutoSelector, protocol.Done, protocol.Resting, protocol.Asleep:

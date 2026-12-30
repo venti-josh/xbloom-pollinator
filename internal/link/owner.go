@@ -75,7 +75,10 @@ type Status struct {
 	// the handshake, which is our reading of that answer, and that the machine
 	// has not reported a state on this connection.
 	StateInferred bool
-	Since         time.Time // when Link last changed
+	// RestedFrom is the last state the machine reported before it went to rest or
+	// to sleep, while it does. It is Unknown if there was none on this connection.
+	RestedFrom protocol.State
+	Since      time.Time // when Link last changed
 	// ReleasedUntil is when a release ends by itself, or zero.
 	ReleasedUntil time.Time
 	// Note is a sentence for the user, or "". After a link lost at a bad moment
@@ -83,6 +86,20 @@ type Status struct {
 	// that it is done or at rest; whether that is to be believed so soon after a
 	// lost link is not for this package to say.
 	Note string
+}
+
+// Doing is what the machine is doing, as far as that is known. One that rests or
+// sleeps says nothing about it: unless it was done or at rest before, a recipe
+// may still be loaded, or a brew stopped halfway, and then it is Unknown.
+func (s Status) Doing() protocol.State {
+	if rests(s.Machine.State) {
+		switch s.RestedFrom {
+		case protocol.Idle, protocol.AutoSelector, protocol.Done:
+		default:
+			return protocol.Unknown
+		}
+	}
+	return s.Machine.State
 }
 
 const (

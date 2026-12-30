@@ -47,7 +47,8 @@ type activityJSON struct {
 // look is what a status is made of.
 type look struct {
 	now      time.Time
-	starting bool // a start_brew has not returned
+	starting bool // a brew is being started, by whomever
+	writing  bool // the dials are being written, or the machine woken for that
 	activity core.Activity
 	loaded   bool
 	pouring  bool      // the link was lost in a brew that may still be going on
@@ -61,6 +62,8 @@ type look struct {
 func (s *server) machineStatus(_ context.Context, who caller, _ nothing) (statusOut, error) {
 	// Before anything is read: what ends after this has not been seen.
 	x := look{starting: s.look(who), now: s.now()}
+	underway := s.svc.Underway()
+	x.starting, x.writing = x.starting || underway == core.KindBrew, underway == core.KindDial
 	x.activity, _ = s.svc.Activity()
 	x.loaded = s.svc.MayBeLoaded() // after the activity, as the core says
 	x.lost, x.pouring = s.svc.MayBePouring()
@@ -86,6 +89,7 @@ var stateNames = map[protocol.State]string{
 }
 
 func (x look) view() statusOut {
+	x.link.Machine.State = x.link.Doing()
 	m := x.link.Machine
 	out := statusOut{
 		Link: linkNames[x.link.Link], MachineState: stateNames[m.State], StateInferred: x.link.StateInferred,
@@ -165,7 +169,7 @@ func (x look) inTheWay() string {
 	switch {
 	case x.released || x.link.Link == link.Releasing:
 		return "The machine is released to the xBloom app. Only the owner can take it back, on the page; there is no tool for that."
-	case running && a.Kind == core.KindDial:
+	case x.writing || running && a.Kind == core.KindDial:
 		return "Recipes are being written to the dials. Look again in a few seconds."
 	}
 	switch x.link.Link {

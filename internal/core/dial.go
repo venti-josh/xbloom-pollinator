@@ -202,6 +202,8 @@ func (w *presetWrite) claim(want protocol.State) error {
 	case want:
 	case protocol.Loading:
 		return errStillLoading
+	case protocol.Resting, protocol.Asleep:
+		return errRestsAgain
 	default:
 		return errByHand
 	}
@@ -251,6 +253,8 @@ func (w *presetWrite) awaitLoaded() {
 }
 
 var errStillLoading = ErrNotReady.saying("The machine did not come to rest in time, so the recipes on the dials were not changed. Try again in a moment.")
+
+var errRestsAgain = ErrNotReady.saying("The machine went to rest just now, so the recipes on the dials were not changed. Try again.")
 
 var errByHand = ErrNotReady.saying("Someone used the machine just now, so the recipes on the dials were not changed. Try again when it is at rest.")
 

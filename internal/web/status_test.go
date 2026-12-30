@@ -16,6 +16,7 @@ func TestStatusWords(t *testing.T) {
 		return link.Status{Link: l, Machine: protocol.Event{State: m}, Since: now.Add(-time.Minute)}
 	}
 	with := func(st link.Status, change func(*link.Status)) link.Status { change(&st); return st }
+	rested := func(s *link.Status) { s.RestedFrom = protocol.AutoSelector }
 	ended := func(o core.Outcome, ago time.Duration) core.Activity {
 		return core.Activity{Kind: core.KindBrew, RecipeName: "V60", Author: "owner", Started: now.Add(-ago - time.Minute), Ended: now.Add(-ago), Outcome: o, Detail: "Why."}
 	}
@@ -49,19 +50,19 @@ func TestStatusWords(t *testing.T) {
 			Status{Line: "Connected", Headline: "Probably ready to brew", Detail: "The machine hasn’t said so itself. Look at it to be sure.", Inferred: true, Cancel: true, Release: true},
 		},
 		"resting": {
-			snapshot{link: at(link.Connected, protocol.Resting)},
+			snapshot{link: with(at(link.Connected, protocol.Resting), rested)},
 			Status{Line: "Connected", Headline: "Ready to brew", Release: true},
 		},
 		"asleep": {
-			snapshot{link: at(link.Connected, protocol.Asleep), activity: ended(core.Done, time.Second)},
+			snapshot{link: with(at(link.Connected, protocol.Asleep), rested), activity: ended(core.Done, time.Second)},
 			Status{Line: "Connected", Headline: "Asleep", Detail: "It wakes when you brew.", Release: true},
 		},
 		"asleep, and may be loaded": {
-			snapshot{link: at(link.Connected, protocol.Asleep), activity: ended(core.Unknown, 2*time.Hour), loaded: true},
+			snapshot{link: with(at(link.Connected, protocol.Asleep), rested), activity: ended(core.Unknown, 2*time.Hour), loaded: true},
 			Status{Line: "Connected", Headline: "A recipe may be loaded", Detail: "It could still start. Cancel it, or stop it at the machine.", Name: "V60", Cancel: true},
 		},
 		"woken for a brew": {
-			snapshot{link: at(link.Connected, protocol.Asleep), starting: true},
+			snapshot{link: with(at(link.Connected, protocol.Asleep), rested), starting: true},
 			Status{Line: "Connected", Headline: "Starting the brew", Detail: "This can take up to 40 seconds.", Cancel: true},
 		},
 		"brewed by an agent": {
