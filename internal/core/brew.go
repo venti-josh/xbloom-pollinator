@@ -316,7 +316,8 @@ func (b *brew) lost(err error) error {
 // counting down or brewing. A machine that then still reports a problem may go on
 // once it has water or beans, so that is ErrCancelUnconfirmed too. If it only ended
 // a Brew or PutOnDial that had sent no recipe to a machine at rest, nothing is
-// loaded, whether the machine answers or not.
+// loaded, whether the machine answers or not, unless it says meanwhile that it is
+// doing something.
 //
 // It takes up to about ten seconds with a machine that does not answer. It does
 // not stop because ctx ends: whoever asked for it still wants it. While
@@ -324,6 +325,22 @@ func (b *brew) lost(err error) error {
 // machine. Before that, and while PutOnDial waits for the memory card, it ends
 // PutOnDial too.
 func (s *Service) Cancel(_ context.Context) error {
+	// Each change of the state arrives here, also between the Sends.
+	updates, unsubscribe := s.owner.Subscribe()
+	defer unsubscribe()
+	used := false
+	// inUse reports whether the machine has been anything but at rest so far.
+	inUse := func() bool {
+		for !used {
+			select {
+			case st, open := <-updates:
+				used = !open || st.Link == link.Connected && !finished(st.Doing())
+			default:
+				return false
+			}
+		}
+		return true
+	}
 	s.mu.Lock()
 	s.cancels++
 	switch {
@@ -356,12 +373,12 @@ func (s *Service) Cancel(_ context.Context) error {
 	}()
 
 	err := s.halt()
-	if errors.Is(err, link.ErrTimeout) && !unsent {
+	if errors.Is(err, link.ErrTimeout) && (!unsent || inUse()) {
 		// A cancel that comes while the machine is arming does nothing, and it
 		// arms afterwards. Unlike start, a cancel can be repeated.
 		err = s.halt()
 	}
-	if st := s.owner.Status(); unsent && (st.Link != link.Connected || finished(st.Doing())) {
+	if unsent && !inUse() {
 		err = nil
 	}
 	if a != nil {

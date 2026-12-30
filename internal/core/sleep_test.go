@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -455,6 +456,53 @@ func TestAnUnconfirmedCancelStaysOne(t *testing.T) {
 			r.setState(0x41)
 			r.cancel().want(nil)
 		})
+	}
+}
+
+// Nobody hears that the machine took the cancel, and then someone uses it: what
+// was so when Cancel was pressed says nothing any more.
+func TestSomeoneAtTheMachineDuringACancel(t *testing.T) {
+	for _, code := range []byte{0x22, 0x1F} {
+		for _, after := range []time.Duration{100 * time.Millisecond, time.Second} {
+			for _, end := range []string{"drops", "stays", "stays, no rest"} {
+				t.Run(fmt.Sprintf("%#02x, %v, link %s", code, after, end), func(t *testing.T) {
+					eachWrite(t, func(r *rig, write func(r *rig) *call) {
+						silent := lose()
+						if end == "stays, no rest" {
+							silent = lose(0x41)
+						}
+						r.filter(func(b []byte) [][]byte {
+							if commandCode(b) == cmdCancel {
+								return nil
+							}
+							return silent(b)
+						})
+						c := write(r)
+						r.clock.Advance(after)
+						stop := r.cancel()
+						c.want(ErrCancelled)
+						r.clock.Advance(time.Second)
+						r.setState(code)
+						if end == "drops" {
+							r.m.DropLink()
+							stop.want(ErrCancelUnconfirmed)
+							r.wantSent(0, 0, 1)
+							return
+						}
+						if end == "stays" {
+							stop.want(nil) // the second one brings it to rest
+							r.wantState(protocol.AutoSelector)
+						} else {
+							stop.want(ErrCancelUnconfirmed)
+						}
+						r.wantSent(0, 0, 2)
+						if r.m.Brewing() {
+							t.Fatal("it brews on")
+						}
+					})
+				})
+			}
+		}
 	}
 }
 
