@@ -68,7 +68,8 @@ type Status struct {
 	// together: State, Raw, ErrorCode, WaterG, CoffeeG and Firmware. Kind, Cmd
 	// and HasState are not used. Until the machine reports a state, the one in
 	// its answer to the handshake is taken. Without either, and with no
-	// connection, the state is Unknown.
+	// connection, the state is Unknown. While it is Asleep the machine sends a
+	// frozen cup weight, which is left out.
 	Machine protocol.Event
 	// StateInferred says that the machine's state was read from its answer to
 	// the handshake, which is our reading of that answer, and that the machine

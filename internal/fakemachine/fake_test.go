@@ -100,7 +100,7 @@ func (r *rig) states() string {
 	r.t.Helper()
 	var codes []string
 	for _, e := range r.events() {
-		if e.Kind == protocol.KindState {
+		if e.Kind == protocol.KindState && e.Raw != 0 {
 			codes = append(codes, fmt.Sprintf("%02x", e.Raw))
 		}
 	}
@@ -125,7 +125,7 @@ func TestHandshake(t *testing.T) {
 			t.Errorf("firmware = %q", e.Firmware)
 		}
 	}
-	want := []protocol.Kind{protocol.KindAck, protocol.KindAck, protocol.KindMachineInfo, protocol.KindState, protocol.KindOther}
+	want := []protocol.Kind{protocol.KindAck, protocol.KindAck, protocol.KindMachineInfo, protocol.KindState, protocol.KindState}
 	if !slices.Equal(kinds, want) {
 		t.Errorf("kinds = %v, want %v", kinds, want)
 	}

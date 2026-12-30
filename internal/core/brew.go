@@ -17,9 +17,10 @@ import (
 // machine may still be brewing or have a recipe loaded. A Cancel since the token
 // was asked for makes it ErrCancelled, and nothing is sent.
 //
-// Until the first frame is sent, the end of ctx ends the call. After that the
-// brew no longer depends on the caller: a closed browser tab must not leave the
-// machine loaded or counting down. Cancel, Close and a lost link end it.
+// Until the first frame of the load is sent, the end of ctx ends the call, also
+// while a machine that sleeps is woken. After that the brew no longer depends on
+// the caller: a closed browser tab must not leave the machine loaded or counting
+// down. Cancel, Close and a lost link end it.
 //
 // Nothing here is ever repeated. If it is not clear what the machine did, that
 // is what the error says.
@@ -377,10 +378,13 @@ func (s *Service) halt() error {
 	s.mu.Lock()
 	quick := s.inTheWay() == nil
 	s.mu.Unlock()
+	// That it rests or sleeps counts as a state, but not as an answer: it does not
+	// say what became of a recipe.
 	var acknowledged, reported bool
 	atRest := func() bool { return harmless(s.owner.Status().Machine.State) }
 	_, err := s.owner.Send(context.Background(), oneStep(protocol.Cancel()), func(e protocol.Event) bool {
 		switch {
+		case e.Kind == protocol.KindState && sleeps(e.State):
 		case e.Kind == protocol.KindState:
 			reported = true
 			return harmless(e.State) && (quick || acknowledged)
@@ -416,9 +420,11 @@ func (s *Service) halt() error {
 }
 
 // finished reports whether a machine in this state has nothing loaded or running.
+// That one which rests or sleeps has nothing loaded is not known: its callers have
+// a Cancel that it acknowledged, or an earlier report.
 func finished(s protocol.State) bool {
 	switch s {
-	case protocol.Idle, protocol.AutoSelector, protocol.Done:
+	case protocol.Idle, protocol.AutoSelector, protocol.Done, protocol.Resting, protocol.Asleep:
 		return true
 	}
 	return false

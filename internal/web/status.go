@@ -136,7 +136,7 @@ var stateNames = map[protocol.State]string{
 	protocol.Unknown: "unknown", protocol.Idle: "idle", protocol.AutoSelector: "auto selector", protocol.Armed: "armed",
 	protocol.Brewing: "brewing", protocol.Paused: "paused", protocol.Done: "done", protocol.Error: "error",
 	protocol.Loading: "loading", protocol.AwaitingConfirm: "awaiting confirm", protocol.SavingPresets: "saving presets",
-	protocol.PresetsSaved: "presets saved",
+	protocol.PresetsSaved: "presets saved", protocol.Resting: "resting", protocol.Asleep: "asleep",
 }
 
 func (x snapshot) view() Status {
@@ -258,7 +258,11 @@ func (x snapshot) view() Status {
 	// Out of reach of Cancel, a machine in doubt can still be let go.
 	v.Release = idle && !x.released && x.link.Note != link.NoteStuck && !(connected && (x.loaded || pouring || held(m.State)))
 	idle = idle && !x.loaded && !pouring
-	rests := connected && (m.State == protocol.Idle || m.State == protocol.AutoSelector)
+	rests := false
+	switch m.State {
+	case protocol.Idle, protocol.AutoSelector, protocol.Resting, protocol.Asleep: // a brew wakes it
+		rests = connected
+	}
 	v.Ready = idle && !x.released && rests // as the core sees it, also if that is only inferred
 	v.Free = idle && (v.Ready || !v.Cancel)
 	v.State = v.Headline
@@ -345,8 +349,10 @@ func inWords(text string) string {
 
 func machineWords(m protocol.Event) (headline, detail, tone string) {
 	switch m.State {
-	case protocol.Idle, protocol.AutoSelector:
+	case protocol.Idle, protocol.AutoSelector, protocol.Resting:
 		return "Ready to brew", "", "ok"
+	case protocol.Asleep:
+		return "Asleep", "It wakes when you brew.", "ok"
 	case protocol.Armed:
 		return "A recipe is loaded", "It brews if someone presses the button on the machine.", "busy"
 	case protocol.Loading:
@@ -379,7 +385,7 @@ func machineWords(m protocol.Event) (headline, detail, tone string) {
 // machine that ran out of water or beans may go on when it has some.
 func harmless(s protocol.State) bool {
 	switch s {
-	case protocol.Idle, protocol.AutoSelector, protocol.Done, protocol.SavingPresets, protocol.PresetsSaved:
+	case protocol.Idle, protocol.AutoSelector, protocol.Done, protocol.SavingPresets, protocol.PresetsSaved, protocol.Resting, protocol.Asleep:
 		return true
 	}
 	return false

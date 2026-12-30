@@ -8,9 +8,10 @@ import (
 const tick = 100 * time.Millisecond
 
 // Run brings the machine to life until ctx ends: weights stream ten times a
-// second while the link is up, Behavior.SessionLoading is followed, and a brew goes through grinding, pouring and
-// ready to idle by itself, in Behavior.BrewTime. Without Run nothing happens
-// unless a frame arrives or SetState or Weigh is called.
+// second while the link is up, Behavior.SessionLoading and Nap are followed, and a
+// brew goes through grinding, pouring and ready to idle by itself, in
+// Behavior.BrewTime. Without Run nothing happens unless a frame arrives or
+// SetState or Weigh is called.
 func (m *Machine) Run(ctx context.Context) {
 	for {
 		t := m.clock.NewTimer(tick)
@@ -75,6 +76,10 @@ func (m *Machine) play() {
 		m.setState(ready)
 	case m.state == ready && since >= total+total/4:
 		m.setState(m.idle()) // the cup is lifted
+	}
+
+	if n := m.behavior.Nap; n > 0 && m.state == m.idle() && m.nap != sleeping && m.clock.Now().Sub(m.alone) >= n {
+		m.setNap(m.nap + 1)
 	}
 
 	var water, coffee float64

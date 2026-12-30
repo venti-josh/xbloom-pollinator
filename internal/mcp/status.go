@@ -82,7 +82,7 @@ var stateNames = map[protocol.State]string{
 	protocol.Unknown: "unknown", protocol.Idle: "idle", protocol.AutoSelector: "idle", protocol.Armed: "recipe loaded",
 	protocol.Brewing: "brewing", protocol.Paused: "paused", protocol.Done: "coffee ready", protocol.Error: "problem",
 	protocol.Loading: "loading a recipe", protocol.AwaitingConfirm: "about to brew", protocol.SavingPresets: "saving the dials",
-	protocol.PresetsSaved: "dials saved",
+	protocol.PresetsSaved: "dials saved", protocol.Resting: "idle", protocol.Asleep: "asleep",
 }
 
 func (x look) view() statusOut {
@@ -120,6 +120,9 @@ func (x look) view() statusOut {
 	default:
 		out.CanStartBrew = true
 		out.Message = "A brew can start now, once the person has confirmed that an empty cup is under the dripper and water is in the tank."
+		if m.State == protocol.Asleep {
+			out.Message += " The machine is asleep, and wakes when a brew starts."
+		}
 	}
 	return out
 }
@@ -202,7 +205,7 @@ func (x look) inTheWay() string {
 		return "The link dropped while the machine was brewing, so it may still be pouring. cancel_brew stops it, or the person stops it at the machine."
 	}
 	switch state {
-	case protocol.Idle, protocol.AutoSelector:
+	case protocol.Idle, protocol.AutoSelector, protocol.Resting, protocol.Asleep: // a brew wakes it
 	case protocol.Armed:
 		return "A recipe is loaded, and brews if somebody presses the button on the machine. cancel_brew clears it."
 	case protocol.Loading:

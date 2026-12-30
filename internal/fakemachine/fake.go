@@ -13,7 +13,9 @@
 //     Armed, do nothing;
 //   - cancel in a state with nothing to cancel is acknowledged and no more;
 //   - a machine stuck saving presets stays so, whatever the mode or
-//     connection, until it is given a new set beginning with slot A.
+//     connection, until it is given a new set beginning with slot A;
+//   - a sleeping machine answers nothing but a session start, and a resting one
+//     nothing but that, the handshake and cancel.
 package fakemachine
 
 import (
@@ -53,12 +55,14 @@ const (
 	cupWeight     = 0x5015
 	invalidRecipe = 8204
 	presetsStored = 0x2CF8 // only the low byte is documented
-	unexplained   = 0x1F4B // seen after a connection; its data is made up here
+	awake         = 0x1F4B // also seen after a connection, from a machine that may have been awake
+	asleep        = 0x1F49
 )
 
 // State codes.
 const (
 	idle     = 0x01
+	resting  = 0x0A
 	noWater  = 0x0C
 	noBeans  = 0x0F
 	pouring  = 0x10
@@ -83,6 +87,17 @@ const (
 	noGrind   = 0xFE
 	fullPour  = 127
 	pourBytes = 8
+
+	frozenCup = 50 // grams, whatever is on the scale of a sleeping machine
+)
+
+// nap is how far a machine that was left alone has gone.
+type nap int
+
+const (
+	up nap = iota
+	dozing
+	sleeping
 )
 
 // Behavior is what the machine does in the cases a test can choose. The zero
@@ -115,6 +130,12 @@ type Behavior struct {
 	// has been loaded meanwhile, which is a guess and the hardest on the caller.
 	SessionLoading          bool
 	LoadingAfter, RestAfter time.Duration
+
+	// Nap is how long the machine is left alone before it rests, and then again
+	// before it sleeps. The real one takes 5 minutes each. Zero is never. It
+	// needs Run. A session start and the handshake wake it.
+	Nap         time.Duration
+	StaysAsleep bool // it acknowledges them and does not wake
 
 	// BrewTime is how long a brew takes when Run plays it. Zero is 30 s.
 	BrewTime time.Duration
@@ -154,6 +175,8 @@ type Machine struct {
 	unasked   []report // what Behavior.SessionLoading has yet to send
 
 	state     byte
+	nap       nap
+	alone     time.Time // since when it has been left alone, or has rested
 	auto      bool
 	dose      int
 	waterML   int // of the loaded recipe
@@ -170,7 +193,7 @@ type Machine struct {
 // New returns a machine that is on, idle and in Pro mode. report is told of
 // every frame the real machine could not make sense of; pass t.Errorf.
 func New(clock link.Clock, report func(format string, args ...any)) *Machine {
-	return &Machine{clock: clock, report: report, state: idle, changed: make(chan struct{})}
+	return &Machine{clock: clock, report: report, state: idle, alone: clock.Now(), changed: make(chan struct{})}
 }
 
 // Set changes the machine's behaviour from now on.
@@ -201,8 +224,42 @@ func (m *Machine) PowerOff() {
 	defer m.mu.Unlock()
 	m.drop()
 	m.off, m.dose, m.waterML = true, 0, 0
-	m.state = m.idle()
+	m.state, m.nap, m.alone = m.idle(), up, m.clock.Now()
 	m.wake()
+}
+
+// Rest has the machine rest, as after some minutes alone. What it was doing goes
+// on, and it says so when it is woken.
+func (m *Machine) Rest() { m.lieDown(dozing) }
+
+// Sleep has it sleep, as after some more.
+func (m *Machine) Sleep() { m.lieDown(sleeping) }
+
+func (m *Machine) lieDown(n nap) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.setNap(n)
+	m.flush()
+}
+
+// Junk sends what a sleeping machine now and then does: about 6 KB of packets
+// that are no frames, the first with a header of length 0.
+func (m *Machine) Junk() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	const packet, packets = 240, 25
+	for i := range packets {
+		b := make([]byte, packet)
+		if i == 0 {
+			copy(b, []byte{0x58, 0x02, 0x07, 0x57, 0x1F})
+		} else {
+			for j := range b {
+				b[j] = byte(i*31 + j*j*7)
+			}
+		}
+		m.outbox = append(m.outbox, b)
+	}
+	m.flush()
 }
 
 // PowerOn makes the machine connectable again.
@@ -332,7 +389,7 @@ func (m *Machine) Connect(ctx context.Context) error {
 	m.stream, m.connected = link.NewStream(link.Buffer), true
 	m.readyAt = time.Time{}
 	if !m.behavior.NoStateReport && m.state != armed {
-		if m.state == m.idle() {
+		if m.state == m.idle() && m.nap == up {
 			m.send(machineState, 0xC1, loading, 0, 0, 0)
 		}
 		m.reportState()
@@ -441,16 +498,34 @@ func (m *Machine) flush() {
 
 func (m *Machine) ack(code uint16) { m.send(code, 0xC1) }
 
-func (m *Machine) reportState() { m.send(machineState, 0xC1, m.state, 0, 0, 0) }
+func (m *Machine) reportState() {
+	switch m.nap {
+	case dozing:
+		m.send(machineState, 0xC1, resting, 0, 0, 0)
+	case sleeping:
+		m.send(asleep, 0xC1)
+	default:
+		m.send(machineState, 0xC1, m.state, 0, 0, 0)
+	}
+}
+
+func (m *Machine) setNap(n nap) {
+	m.nap, m.alone = n, m.clock.Now()
+	m.reportState()
+}
 
 func (m *Machine) setState(code byte) {
-	m.state = code
+	m.state, m.nap, m.alone = code, up, m.clock.Now()
 	m.reportState()
 }
 
 func (m *Machine) weigh(waterG, coffeeG float64) {
 	float := func(v float64) []byte {
 		return binary.LittleEndian.AppendUint32([]byte{0xC1}, math.Float32bits(float32(v)))
+	}
+	if m.nap == sleeping {
+		m.send(cupWeight, float(frozenCup)...)
+		return
 	}
 	m.send(waterWeight, float(waterG*1000)...)
 	m.send(cupWeight, float(coffeeG)...)
@@ -493,12 +568,26 @@ func (m *Machine) handle(f protocol.Frame, raw []byte) error {
 	p := f.Payload
 	badPayload := fmt.Errorf("command %#04x with payload % x", f.Cmd, p)
 
+	switch {
+	case f.Cmd == sessionStart:
+	case m.nap == sleeping, m.nap == dozing && f.Cmd != statusQuery && f.Cmd != cancelBrew:
+		return nil
+	}
+
 	switch f.Cmd {
 	case sessionStart:
 		if !bytes.Equal(p, openSession) {
 			return badPayload
 		}
 		m.ack(f.Cmd)
+		if m.nap != up && m.behavior.StaysAsleep {
+			break
+		}
+		m.alone = m.clock.Now()
+		if m.nap == sleeping {
+			m.nap = dozing
+			m.send(awake, 0xC1)
+		}
 		if m.behavior.SessionLoading {
 			now := m.clock.Now()
 			m.unasked = []report{
@@ -511,6 +600,11 @@ func (m *Machine) handle(f protocol.Frame, raw []byte) error {
 		if !bytes.Equal(p, one) {
 			return badPayload
 		}
+		if m.nap != up && m.behavior.StaysAsleep {
+			m.ack(f.Cmd)
+			break
+		}
+		m.nap, m.alone = up, m.clock.Now()
 		if m.readyAt.IsZero() {
 			m.readyAt = m.clock.Now().Add(settle)
 		}
@@ -523,7 +617,7 @@ func (m *Machine) handle(f protocol.Frame, raw []byte) error {
 		if !m.behavior.NoStateReport && m.state != armed {
 			m.reportState()
 		}
-		m.send(unexplained, 0xC1)
+		m.send(awake, 0xC1)
 
 	case dose:
 		if len(p) != 13 || p[0] != 1 {

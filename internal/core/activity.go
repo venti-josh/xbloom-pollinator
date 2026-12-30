@@ -146,7 +146,7 @@ func (s *Service) judge(a *activity, st link.Status) {
 		s.finishLocked(a, Done, "")
 	case protocol.Error:
 		s.finishLocked(a, Refused, complaint(st.Machine.ErrorCode))
-	case protocol.Idle, protocol.AutoSelector:
+	case protocol.Idle, protocol.AutoSelector, protocol.Resting, protocol.Asleep:
 		now := s.clock.Now()
 		if a.rested.IsZero() {
 			a.rested, a.Detail = now, errInDoubt.Message

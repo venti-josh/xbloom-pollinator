@@ -428,6 +428,16 @@ func (r *runner) onPacket(b []byte) {
 }
 
 func (r *runner) onEvent(e protocol.Event) {
+	was := r.Status().Machine.State
+	if e.Kind == protocol.KindCupWeight && was == protocol.Asleep {
+		return // it is frozen, whatever is on the scale
+	}
+	if e.Cmd == cmdAwake && was != protocol.Asleep {
+		// It also comes after a connection. It says nothing of what the machine is
+		// doing, so it must not hide that, nor count as a report.
+		e = withoutState(e)
+		e.Kind = protocol.KindOther
+	}
 	if e.HasState {
 		// The machine shows Loading for a moment after a connection. With no
 		// recipe sent it is not a load, and nobody is told.
@@ -437,9 +447,11 @@ func (r *runner) onEvent(e protocol.Event) {
 			return
 		case e.Kind == protocol.KindState:
 			r.stated = true
-		case unasked || r.stated:
+		case unasked || r.stated && !(rests(was) && busy(e.State)):
 			// An acknowledgement, whose state counts only for want of a report:
-			// a machine that was left armed sends none after a connection.
+			// a machine that was left armed sends none after a connection. The last
+			// report of one that rested says as little, but that it is ready again
+			// it has to report itself.
 			e = withoutState(e)
 		}
 	}
@@ -450,6 +462,9 @@ func (r *runner) onEvent(e protocol.Event) {
 		if e.HasState {
 			s.Machine.State, s.Machine.Raw, s.Machine.ErrorCode = e.State, e.Raw, e.ErrorCode
 			s.StateInferred = e.Kind != protocol.KindState
+			if e.State == protocol.Asleep {
+				s.Machine.CoffeeG = 0 // it may have frozen before the machine said so
+			}
 			if e.Kind == protocol.KindState && r.lostNote == NoteBrew && atRest(e.State) {
 				r.lostNote = "" // that brew is over
 				s.Note = r.note()
@@ -516,7 +531,16 @@ func (r *runner) onState(s protocol.State) {
 
 // atRest is a state in which a brew is over.
 func atRest(s protocol.State) bool {
-	return s == protocol.Done || s == protocol.Idle || s == protocol.AutoSelector
+	return s == protocol.Done || s == protocol.Idle || s == protocol.AutoSelector || rests(s)
+}
+
+// rests is a machine that was left alone, and has to be woken.
+func rests(s protocol.State) bool { return s == protocol.Resting || s == protocol.Asleep }
+
+// busy is a state other than rest, for a machine that is asked as it wakes. The
+// Loading that it shows then is none.
+func busy(s protocol.State) bool {
+	return s != protocol.Idle && s != protocol.AutoSelector && s != protocol.Loading && !rests(s)
 }
 
 // Codes from docs/protocol.md, "Commands".
@@ -525,6 +549,7 @@ const (
 	cmdRecipeNoGrind = 0x1F44
 	cmdCommit        = 0x1F42
 	cmdPreset        = 0x2CF6
+	cmdAwake         = 0x1F4B // a notification
 )
 
 // sending takes note of what a frame about to be written may lead to.

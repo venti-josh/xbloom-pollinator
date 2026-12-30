@@ -27,7 +27,7 @@ var (
 func (s *server) addTools() {
 	add(s, "machine_status", "Machine status", reads, s.machineStatus,
 		`Says what the coffee machine is doing, and whether a brew can start now. Read "message" first: it says so in words and, if not, why. If a brew may be going on out of reach, it begins with that: tell the person at once.
-"machine_state" is "unknown" if nobody knows, and "state_inferred" means that the machine hasn't said it itself. "recipe_may_be_loaded" means that a recipe sent earlier may still be in the machine and could start: cancel_brew clears it. "last_activity" is what this service is doing or did last; what somebody does at the machine is not in it.
+"machine_state" is "unknown" if nobody knows, and "state_inferred" means that the machine hasn't said it itself. "asleep" is no obstacle: the machine wakes when a brew starts or the dials are written. "recipe_may_be_loaded" means that a recipe sent earlier may still be in the machine and could start: cancel_brew clears it. "last_activity" is what this service is doing or did last; what somebody does at the machine is not in it.
 It can't tell whether there is an empty cup, water or beans: ask the person.
 start_brew is refused until you have called this, and again after every brew that an agent started.
 Two things only the owner can change, on the page: whether agents may start a brew, and taking the machine back while it is released to the xBloom app.`)

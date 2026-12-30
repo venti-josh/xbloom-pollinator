@@ -28,7 +28,7 @@ import (
 	"github.com/venti-josh/xbloom-pollinator/internal/web"
 )
 
-var states = []string{"ready", "off", "released", "armed", "brewing", "agent", "unknown-state", "inferred", "slow", "no-water", "stale-dial", "unknown-dial", "empty", "damaged", "unconfirmed", "stuck", "deleted", "dropped"}
+var states = []string{"ready", "off", "released", "armed", "brewing", "agent", "unknown-state", "inferred", "slow", "no-water", "stale-dial", "unknown-dial", "empty", "damaged", "unconfirmed", "stuck", "deleted", "dropped", "resting", "asleep"}
 
 func main() {
 	port := flag.Int("port", 8080, "the port on 127.0.0.1")
@@ -62,6 +62,7 @@ func run(port int, state string, brewTime time.Duration, shared string) error {
 	machine.StartInAuto()
 	machine.Set(func(b *fakemachine.Behavior) {
 		b.BrewTime = brewTime
+		b.Nap = 5 * time.Minute
 		b.NoWater = state == "no-water"
 		b.SwallowCommit = state == "slow"
 		b.NoStateReport = state == "unknown-state" || state == "inferred"
@@ -125,7 +126,7 @@ func begin(ctx context.Context, m *fakemachine.Machine, o *link.Owner, svc *core
 		return err
 	}
 	switch state {
-	case "ready", "no-water", "slow", "stale-dial", "brewing", "agent", "unconfirmed", "deleted", "dropped":
+	case "ready", "no-water", "slow", "stale-dial", "brewing", "agent", "unconfirmed", "deleted", "dropped", "resting", "asleep":
 		if err := svc.PutOnDial(ctx, [3]string{"morning-v60", "ethiopia-light", "decaf-evening"}, "owner"); err != nil {
 			return err
 		}
@@ -135,6 +136,10 @@ func begin(ctx context.Context, m *fakemachine.Machine, o *link.Owner, svc *core
 		return svc.Release()
 	case "armed":
 		m.SetState(0x1F)
+	case "resting":
+		m.Rest()
+	case "asleep":
+		m.Sleep()
 	case "inferred":
 		m.SetState(0x1F)
 		m.DropLink()
