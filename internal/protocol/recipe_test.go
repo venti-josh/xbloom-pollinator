@@ -169,7 +169,7 @@ func TestPatternsPauseFlowRPM(t *testing.T) {
 	// The second pour is over 127 ml: a 4-byte segment, then the remainder.
 	want := "01" + "14" +
 		"6428010000005a23" +
-		"7f5f0001" + "0d5f000101000021" +
+		"7f5f0000" + "0d5f000001000021" +
 		"3ca0"
 	if got := hex.EncodeToString(recipeFrame(t, r).Payload); got != want {
 		t.Errorf("payload = %s\nwant      %s", got, want)

@@ -16,6 +16,7 @@ every fact names where it came from.
 | **[A]** | <https://github.com/matthewnitschke/xbloom-api-doc> (read at commit `82fe6d8`). Example: [A command-frame.md]. |
 | **[M]** | Measured by this project on its own machine: firmware `V12.0D.500`, from a macOS host, 2026-12-26. Logs are in [captures/](captures/); **[M, unpublished log]** marks what rests on a log that is not there. |
 | **[X]** | xBloom's own servers, seen on 2026-12-26: a reply to one public share link, the page it opens and that page's script. Used only under [Share links](#share-links). Not tried on the machine. |
+| **[I]** | The official iPhone app writing to the same machine, recorded by this project on 2026-12-30 on the phone, with its owner. The recording held all the phone's Bluetooth traffic, so it is not published. |
 
 [A] also relays facts from <https://github.com/fhenwood/PyBloom> (marked
 "PyBloom" below), and [B]'s cloud code says it follows
@@ -416,10 +417,14 @@ One pour is 8 bytes:
 | spiral | yes | `02` | `02` |
 | spiral | no | `02` | `00` |
 | ring | no | `01` | `00` |
-| center | no | `00` | `01` |
+| center | no | `00` | `00` |
 
 [B protocol.py] says that only some of these combinations were verified in its
-capture and the rest are extrapolated, without saying which.
+capture and the rest are extrapolated, without saying which. It gives `00 01`
+for center; the app sends `00 00` [I], and so do we. In the app's writes byte 3
+took the values 0 to 3 with spiral, 0 with ring and 0 with center [I]. That fits
+two bits, 1 for agitation before the pour and 2 for after, as the share links
+have them, but we did not check it against the recipes.
 
 **Over 127 ml.** For each full 127 ml while more than 127 remains, emit a 4-byte
 segment `[127, temp, pattern, agitation]`, then one 8-byte segment with the
@@ -521,7 +526,8 @@ The dose is not sent; only the ratio byte.
 
 - **Always write all three.** The machine stores them together. One or two
   leaves it stuck at state `0x43` showing RETRY. There is no commit frame.
-- **Pro mode only.** In Auto mode (`0x41`) writes are rejected.
+- **Pro mode only,** says [B protocol.py]: in Auto mode (`0x41`) writes are
+  rejected. The app does it differently, see below.
 
 Sequence: session start; switch to Pro; wait for state `0x01`; wait 1 s; write
 A, B, C 0.5 s apart; wait for state `0x25` (by way of `0x43`), then `0x01`;
@@ -533,6 +539,22 @@ Mode switch `0x2CF7`, type `0x02`, payload `01` then four bytes:
 580102f72c1000000001000000002a90    Pro  (00 00 00 00), captured
 580102f72c100000000191327856ff58    Auto (91 32 78 56), captured
 ```
+
+**What the app does** [I], in all four writes recorded, each for a change to one
+dial:
+
+- It sends all three slots, from Auto mode (`0x41`), with no session start and no
+  mode switch before them.
+- It sends the next slot as soon as the one before is acknowledged (`0x2CF6`,
+  marker `0xC2`), which takes about 0.5 s.
+- The machine then reports `0x43`, sends `0x2CF8` (marker `0xC2`), reports `0x25`,
+  and is back at `0x41` about 4.5 s after the last slot was sent.
+- Two slots had flags `0x12`. The third, a recipe without grinding, had `0x15`.
+  The low half may be the share links' `cupType` (2 is Omni): a guess. We send
+  `0x12` for every slot.
+
+Our program still switches to Pro mode as [B] describes. Neither way has been
+tried from it on a real machine.
 
 PyBloom also has an 11511 form with a one-byte payload, `01` for easy and `02`
 for pro ([A easy-mode-slots.md]). Unverified.
@@ -552,13 +574,17 @@ machine offers no way to do it and that the official app does not read them
 either; it sends its own copy again. [A] says nothing about reading them. Neither
 claim is proof that no command exists.
 
+**The app does not read them** [I]. On connecting it sent the session start and
+nothing else, and opening its screen for the three dials sent nothing. It shows
+what it knows itself.
+
 Command codes near the preset commands:
 
 | Code | Decimal | What is known |
 |------|---------|---------------|
 | `0x2CF6` | 11510 | write a preset |
 | `0x2CF7` | 11511 | switch mode |
-| `0x??F8` | | a notification when presets are saved; only the low byte is given. `0x2CF8` (11512) would be the natural guess, and is a guess |
+| `0x2CF8` | 11512 | a notification when presets are saved [I]; the sources give only the low byte |
 
 No other code in the 11500 range appears in either source.
 
@@ -584,15 +610,18 @@ resting in Auto mode and empty. The state never changed.
 580207f42c10000000c2e8030000c008    reply to 11508, captured [M, unpublished log]
 ```
 
-What 880 and 1000 mean is unknown. Four bytes cannot hold a recipe. **Whether the
-presets can be read is still open**: other payloads, the command type `0x01`,
-codes outside this range and Pro mode were not tried.
+What 880 and 1000 mean is unknown. Four bytes cannot hold a recipe. **We know of
+no way to read the presets**, and the app uses none. That is not proof: other
+payloads, the command type `0x01`, codes outside this range and Pro mode were
+not tried.
 
 ### Other leads
 
+The information dump `0x9E49` is not one: it was the same, byte for byte, with
+another recipe on dial B and with the first one back [I].
+
 None of these is known to carry preset data:
 
-- the undecoded bytes of the information dump `0x9E49`;
 - notifications the machine might send when a preset is selected by pressing its
   dial (turning the dials sent nothing);
 - the decimal-code readouts above (8105 to 8108) report current settings, not
@@ -655,6 +684,8 @@ tea recipe is refused. Each of the first two is written in the recipe's notes.
 ## Unknown
 
 - Whether anything can read the dial presets (above).
+- What the flags `0x15` of a preset mean, and whether a preset written with `0x12`
+  brews the same without grinding.
 - What the replies to 11506 and 11508, the `0x2D5D` frame, `0x1F4B` and the
   binary part of the machine information mean.
 - The meaning of `0x1FA8`.
