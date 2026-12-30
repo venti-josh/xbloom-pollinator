@@ -72,6 +72,11 @@ func (r Recipe) Validate() []FieldError {
 	case r.RPM < minRPM || r.RPM > maxRPM || r.RPM%10 != 0:
 		add("rpm", "RPM must be from %d to %d in steps of 10. It can be 0 only when every pour is center.", minRPM, maxRPM)
 	}
+	switch CupType(r.Cup) {
+	case "", OtherCup:
+	default:
+		add("cup", "Cup must be omni or other.")
+	}
 
 	total, segmentBytes, volumesOK := 0, 0, true
 	for i, p := range r.Pours {

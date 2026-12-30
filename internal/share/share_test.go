@@ -462,3 +462,28 @@ func TestFetchNotes(t *testing.T) {
 		t.Errorf("notes = %+v", notes)
 	}
 }
+
+func TestFetchCup(t *testing.T) {
+	const xpod = "xBloom's version is for an xPod, which can't be set here: the dials would not know it as one."
+	for _, c := range []struct {
+		name string
+		edit func(vo map[string]any)
+		cup  string
+		note bool
+	}{
+		{"xPod", func(vo map[string]any) { vo["cupType"] = 1 }, recipe.OtherCup, true},
+		{"Omni", func(vo map[string]any) { vo["cupType"] = 2 }, "", false},
+		{"other", func(vo map[string]any) { vo["cupType"] = 3 }, recipe.OtherCup, false},
+		{"a later one", func(vo map[string]any) { vo["cupType"] = 9 }, recipe.OtherCup, false},
+		{"missing", func(vo map[string]any) { delete(vo, "cupType") }, "", false},
+		{"null", func(vo map[string]any) { vo["cupType"] = nil }, "", false},
+	} {
+		got, err := fetch(t, edited(t, c.edit))
+		if err != nil || got.Cup != c.cup || strings.Contains(got.Notes, xpod) != c.note || len(got.Validate()) != 0 {
+			t.Errorf("%s: cup %q, notes %q, %v", c.name, got.Cup, got.Notes, err)
+		}
+	}
+	if _, err := fetch(t, edited(t, func(vo map[string]any) { vo["cupType"] = 4 })); !errors.Is(err, ErrTea) {
+		t.Errorf("tea: %v", err)
+	}
+}

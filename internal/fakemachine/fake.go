@@ -687,7 +687,8 @@ func (m *Machine) handle(f protocol.Frame, raw []byte) error {
 		m.reportState()
 
 	case preset:
-		if len(p) < 3 || p[0] != 1 || p[1] > 2 || p[2] != 0x12 && p[2] != 0x02 {
+		// Scale on for an Omni dripper or another cup, or off for an Omni one.
+		if len(p) < 3 || p[0] != 1 || p[1] > 2 || p[2] != 0x12 && p[2] != 0x15 && p[2] != 0x02 {
 			return badPayload
 		}
 		if _, err := readRecipe(p[3:]); err != nil {

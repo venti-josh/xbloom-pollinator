@@ -277,6 +277,7 @@ notes: A little finer in winter.
 dose: 15        # grams, 1 to 18
 grind: 60       # 1 to 80, or 0 for coffee that is already ground
 rpm: 120        # 60 to 120, in steps of 10
+# cup: other    # for another cup than the Omni dripper; left out is omni
 pours:          # at least two
   - volume: 50  # ml
     temp: 92    # °C, 40 to 95

@@ -231,6 +231,9 @@ func numbers(r recipe.Recipe, before *recipe.Recipe) (list []number, also string
 	if r.RPM != before.RPM {
 		others = append(others, "RPM")
 	}
+	if r.Cup != before.Cup {
+		others = append(others, "cup")
+	}
 	// A change of the total says already that a pour changed.
 	pours := func(r recipe.Recipe) []recipe.Pour {
 		list := slices.Clone(r.Pours)
@@ -269,6 +272,13 @@ func differences(there, here recipe.Recipe) []string {
 	add("Dose", grams(there.DoseG)+" g", grams(here.DoseG)+" g")
 	add("Grind", strconv.Itoa(there.Grind), strconv.Itoa(here.Grind))
 	add("RPM", strconv.Itoa(there.RPM), strconv.Itoa(here.RPM))
+	cup := func(cup string) string {
+		if cup == recipe.OtherCup {
+			return otherCup
+		}
+		return omniCup
+	}
+	add("Cup", cup(there.Cup), cup(here.Cup))
 	add("Pours", strconv.Itoa(len(there.Pours)), strconv.Itoa(len(here.Pours)))
 	for i := range min(len(there.Pours), len(here.Pours)) {
 		a, b, pour := there.Pours[i], here.Pours[i], fmt.Sprintf("Pour %d ", i+1)

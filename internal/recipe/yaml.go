@@ -57,6 +57,7 @@ func Parse(data []byte) (r Recipe, err error) {
 	if err := dec.Decode(&r); err != nil {
 		return Recipe{}, plain(err)
 	}
+	r.Cup = CupType(r.Cup)
 	// A map, unlike the file's own lines, includes what "<<" merges in.
 	var keys map[string]any
 	if err := doc.Decode(&keys); err != nil {
@@ -191,6 +192,10 @@ func (r Recipe) YAML() []byte {
 	if r.Notes != "" {
 		layout.Notes = stand
 	}
+	cup := CupType(r.Cup)
+	if layout.Cup = cup; cup != "" {
+		layout.Cup = stand
+	}
 	layout.Pours = slices.Clone(r.Pours)
 	for i := range layout.Pours {
 		layout.Pours[i].Pattern = stand
@@ -205,6 +210,9 @@ func (r Recipe) YAML() []byte {
 	setText(value(&doc, "name"), r.Name)
 	if r.Notes != "" {
 		setText(value(&doc, "notes"), r.Notes)
+	}
+	if cup != "" {
+		setText(value(&doc, "cup"), cup)
 	}
 	if len(r.Pours) > 0 {
 		for i, pour := range value(&doc, "pours").Content {

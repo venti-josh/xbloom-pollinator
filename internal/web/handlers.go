@@ -194,6 +194,7 @@ func (s *server) find(w http.ResponseWriter, id string) (library.Entry, bool) {
 type confirmView struct {
 	Row    row
 	Ground bool // the coffee is already ground
+	Other  bool // it is brewed into another cup than the Omni dripper
 	// Shown is unset while something is loaded or brewing: then there is the
 	// status and Cancel, and nothing else.
 	Shown   bool
@@ -221,6 +222,7 @@ func (s *server) confirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b.Row, b.Ground = rowOf(e.Recipe), e.Recipe.Grind == 0
+	b.Other = e.Recipe.Cup == recipe.OtherCup
 	if refused != nil {
 		b.Trouble = refused.Error()
 	}

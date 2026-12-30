@@ -402,6 +402,24 @@ func TestPresets(t *testing.T) {
 	}
 }
 
+func TestPresetsOfAnotherCup(t *testing.T) {
+	r := newRig(t)
+	r.connect()
+	other := example()
+	other.Cup = recipe.OtherCup
+	frames, err := protocol.SavePresets(example(), other, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.write(protocol.SetMode(false), frames[0], frames[1], frames[2])
+	r.wantStates("01 43 25 01")
+	for i, p := range r.m.Presets() {
+		if !bytes.Equal(p, frames[i]) {
+			t.Errorf("preset %d = % x, want % x", i, p, frames[i])
+		}
+	}
+}
+
 func TestIncompletePresetSetStaysStuckUntilAllThreeAreWritten(t *testing.T) {
 	r := newRig(t)
 	r.connect()

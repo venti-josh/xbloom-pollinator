@@ -41,7 +41,7 @@ type editor struct {
 }
 
 var (
-	recipeFields = []string{"name", "notes", "dose", "grind", "rpm"}
+	recipeFields = []string{"name", "notes", "dose", "grind", "rpm", "cup"}
 	// "from" is the number a pour had when it was imported.
 	pourFields = []string{"volume", "temp", "pattern", "agitate", "pause", "flow", "from"}
 	pourField  = regexp.MustCompile(`^pours\[([0-9]{1,6})\]\.[a-z]+$`)
@@ -50,7 +50,7 @@ var (
 func pourName(i int, field string) string { return fmt.Sprintf("pours[%d].%s", i, field) }
 
 func editorOf(r recipe.Recipe) *editor {
-	e := &editor{values: map[string]string{"name": r.Name, "notes": r.Notes}, pours: len(r.Pours)}
+	e := &editor{values: map[string]string{"name": r.Name, "notes": r.Notes, "cup": r.Cup}, pours: len(r.Pours)}
 	// A value that is missing is an empty field, not a zero to be corrected.
 	set := func(name string, n, missing int) {
 		if n != missing {
@@ -89,6 +89,7 @@ func typed(id string, form url.Values) *editor {
 		e.values[f] = form.Get(f)
 	}
 	e.values["notes"] = strings.ReplaceAll(e.values["notes"], "\r\n", "\n")
+	e.values["cup"] = recipe.CupType(e.values["cup"])
 	var numbers []int
 	for name := range form {
 		if m := pourField.FindStringSubmatch(name); m != nil {
@@ -130,7 +131,7 @@ func (e *editor) recipe() (recipe.Recipe, []recipe.FieldError) {
 		}
 		return f
 	}
-	r := recipe.Recipe{ID: e.ID, Name: text("name"), Notes: strings.TrimSpace(e.values["notes"]), DoseG: float("dose"), Grind: whole("grind", "Grind", -1), RPM: whole("rpm", "RPM", -1)}
+	r := recipe.Recipe{ID: e.ID, Name: text("name"), Notes: strings.TrimSpace(e.values["notes"]), DoseG: float("dose"), Grind: whole("grind", "Grind", -1), RPM: whole("rpm", "RPM", -1), Cup: text("cup")}
 	for i := range e.pours {
 		pause := 0
 		if text(pourName(i, "pause")) != "" {
@@ -214,6 +215,13 @@ func (e *editor) RPM() field {
 		choices = append(choices, choice{Value: strconv.Itoa(n), Text: strconv.Itoa(n)})
 	}
 	return e.choose("rpm", "RPM", choices...)
+}
+
+// The cup types as they are said to a person.
+const omniCup, otherCup = "Omni dripper", "Other cup"
+
+func (e *editor) Cup() field {
+	return e.choose("cup", "Cup", choice{Value: "", Text: omniCup}, choice{Value: recipe.OtherCup, Text: otherCup})
 }
 
 // Errors are the messages for these fields.

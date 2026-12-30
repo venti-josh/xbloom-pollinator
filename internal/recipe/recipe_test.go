@@ -53,6 +53,10 @@ func TestValidate(t *testing.T) {
 		{"example", func(*Recipe) {}, nil},
 		{"no name", func(r *Recipe) { r.Name = "  " }, []string{"name"}},
 
+		{"cup omni", func(r *Recipe) { r.Cup = Omni }, nil},
+		{"other cup", func(r *Recipe) { r.Cup = OtherCup }, nil},
+		{"unknown cup", func(r *Recipe) { r.Cup = "xpod" }, []string{"cup"}},
+
 		{"dose 1", func(r *Recipe) { r.DoseG, r.Pours = 1, pours(2, 8) }, nil},
 		{"dose 18", func(r *Recipe) { r.DoseG = 18 }, nil},
 		{"dose 0", func(r *Recipe) { r.DoseG = 0 }, []string{"dose"}},
@@ -390,4 +394,38 @@ func FuzzText(f *testing.F) {
 			t.Errorf("%q came back as %q, %q (%v)\n%s", s, got.Name, got.Notes, err, r.YAML())
 		}
 	})
+}
+
+// "" is the one way a recipe holds the Omni dripper, so that nothing ever tells
+// it from "omni", and a file from before there was a choice stays as it is.
+func TestCup(t *testing.T) {
+	plain := example().YAML()
+	if bytes.Contains(plain, []byte("cup")) {
+		t.Errorf("an Omni recipe names its cup:\n%s", plain)
+	}
+	named := example()
+	named.Cup = Omni
+	if got := named.YAML(); !bytes.Equal(got, plain) {
+		t.Errorf("written as:\n%s", got)
+	}
+	for written, want := range map[string]string{
+		string(plain): "", string(plain) + "cup: omni\n": "", string(plain) + "cup: other\n": OtherCup,
+	} {
+		r, err := Parse([]byte(written))
+		if err != nil || r.Cup != want || len(r.Validate()) != 0 {
+			t.Errorf("cup = %q, want %q: %v\n%s", r.Cup, want, err, written)
+		}
+	}
+	other := example()
+	other.Cup = OtherCup
+	if r, err := Parse(other.YAML()); err != nil || !reflect.DeepEqual(r, other) {
+		t.Errorf("read back %+v, %v\n%s", r, err, other.YAML())
+	}
+	if _, err := Parse(append(plain, "cup:\n"...)); err == nil {
+		t.Error("a cup with no value was taken")
+	}
+	other.Cup = "Paper"
+	if p := other.Validate(); len(p) != 1 || p[0] != (FieldError{"cup", "Cup must be omni or other."}) {
+		t.Errorf("problems = %+v", p)
+	}
 }

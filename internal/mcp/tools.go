@@ -118,11 +118,12 @@ type recipeJSON struct {
 	Grind *int       `json:"grind,omitempty" jsonschema:"required: grind size 1 to 80, or 0 for coffee that is already ground"`
 	Ratio float64    `json:"ratio,omitempty" jsonschema:"water to coffee, 16 for 1:16; leave it out to have it worked out from the pours and the dose"`
 	RPM   int        `json:"rpm,omitempty" jsonschema:"required: rotation speed, 60 to 120 in steps of 10; 0 only if every pour is center"`
+	Cup   string     `json:"cup,omitempty" jsonschema:"omni (the Omni dripper) or other; the machine's dials keep it. Left out, a saved recipe keeps its cup and a new one is omni"`
 	Pours []pourJSON `json:"pours,omitempty" jsonschema:"required: the pours in order, at least 2"`
 }
 
 func toJSON(r recipe.Recipe) *recipeJSON {
-	j := &recipeJSON{Name: r.Name, Notes: r.Notes, Dose: r.DoseG, Grind: &r.Grind, Ratio: r.Ratio, RPM: r.RPM}
+	j := &recipeJSON{Name: r.Name, Notes: r.Notes, Dose: r.DoseG, Grind: &r.Grind, Ratio: r.Ratio, RPM: r.RPM, Cup: r.Cup}
 	for _, p := range r.Pours {
 		j.Pours = append(j.Pours, pourJSON{p.VolumeML, p.TempC, p.Pattern, p.Agitate, p.PauseS, p.FlowRate})
 	}
@@ -145,7 +146,7 @@ func problems(errs []recipe.FieldError) []problem {
 // recipe returns what an agent wrote, without what can't be seen, and everything
 // wrong with it.
 func (j recipeJSON) recipe() (recipe.Recipe, []recipe.FieldError) {
-	r := recipe.Recipe{Name: oneLine(j.Name), Notes: lines(j.Notes), DoseG: j.Dose, Ratio: j.Ratio, RPM: j.RPM}
+	r := recipe.Recipe{Name: oneLine(j.Name), Notes: lines(j.Notes), DoseG: j.Dose, Ratio: j.Ratio, RPM: j.RPM, Cup: recipe.CupType(j.Cup)}
 	for _, p := range j.Pours {
 		r.Pours = append(r.Pours, recipe.Pour{VolumeML: p.Volume, TempC: p.Temp, Pattern: p.Pattern, Agitate: p.Agitate, PauseS: p.Pause, FlowRate: p.Flow})
 	}
@@ -227,6 +228,13 @@ func (s *server) saveRecipe(_ context.Context, who caller, in saveIn) (entryJSON
 		return entryJSON{}, invalid(wrong)
 	}
 	r.ID = in.ID
+	// Unlike the rest, a cup left out is not a cup removed: an agent that did not
+	// think of it would have the dials take the recipe for an Omni one.
+	if in.ID != "" && in.Recipe.Cup == "" {
+		if old, err := s.lib.Get(in.ID); err == nil {
+			r.Cup = old.Recipe.Cup
+		}
+	}
 	e, err := s.lib.SaveIf(r, in.Revision, who.name)
 	if refused := (*recipe.InvalidError)(nil); errors.As(err, &refused) {
 		return entryJSON{}, invalid(refused.Problems)
