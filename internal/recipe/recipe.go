@@ -49,6 +49,6 @@ type Recipe struct {
 	// RPM is the rotation speed. The machine takes one for the whole recipe,
 	// carried on the first pour.
 	RPM   int    `yaml:"rpm"`
-	Cup   string `yaml:"cup,omitempty"` // "" (Omni) or OtherCup
+	Cup   string `yaml:"cup,omitempty" json:",omitempty"` // "" (Omni) or OtherCup
 	Pours []Pour `yaml:"pours"`
 }

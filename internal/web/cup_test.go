@@ -41,6 +41,12 @@ func TestCupInTheEditor(t *testing.T) {
 			r.Errorf("cup = %q", got)
 		}
 		form = r.opened("one")
+		form.Set("cup", "omni")
+		form.Set("dose", "bad")
+		if page := r.follow("/recipes/one", form); !strings.Contains(page, omniChosen) || strings.Contains(page, `value="omni"`) {
+			r.Error("omni is not shown as the Omni dripper")
+		}
+		form.Set("dose", "15")
 		form.Set("cup", "paper")
 		r.wantWords(r.follow("/recipes/one", form), "Nothing was saved", "Cup must be omni or other.")
 	})
@@ -49,7 +55,7 @@ func TestCupInTheEditor(t *testing.T) {
 // Said only where it isn't the Omni dripper, to the person about to put it there.
 func TestCupWhenBrewing(t *testing.T) {
 	site(t, func(r *rig) {
-		const says = "This one is for your other cup, not the Omni dripper."
+		const says = "Use another cup, not the Omni dripper."
 		r.wantNoWords(r.get("/recipes/one/brew"), says, "Omni")
 		other := r.recipe("one")
 		other.Cup = recipe.OtherCup
