@@ -421,3 +421,39 @@ func TestScanDoesNotFaultAMachineByItsName(t *testing.T) {
 	}
 	assertNoSerial(t, got)
 }
+
+func TestHoldWakesARestingAndASleepingMachine(t *testing.T) {
+	asleep := protocol.Encode(protocol.Frame{Type: protocol.TypeNotify, Cmd: 0x1F49, Payload: []byte{0xC1}})
+	handshakes := 0
+	f := &fake{reply: func(f *fake, frame protocol.Frame) {
+		if frame.Cmd != 0x1F56 {
+			return
+		}
+		switch handshakes++; handshakes {
+		case 1:
+			f.send(state(0x41), state(0x0A))
+		case 2: // the second rest is let be, the sleep is not
+			f.send(state(0x41), state(0x0A), asleep)
+		case 3: // used by hand after falling asleep: nothing may be sent
+			f.send(state(0x41), asleep, state(0x22))
+		}
+	}}
+	code, out := run(t, f, "hold", "--for", "300ms", "--wake")
+	if code != 0 || handshakes != 3 {
+		t.Errorf("exit %d after %d handshakes, want 0 after 3:\n%s", code, handshakes, out)
+	}
+	if !strings.Contains(out, "nothing sent") {
+		t.Errorf("does not say that it left the machine alone:\n%s", out)
+	}
+}
+
+func TestHoldLeavesTheMachineAsleep(t *testing.T) {
+	f := &fake{reply: func(f *fake, frame protocol.Frame) {
+		if frame.Cmd == 0x1F56 {
+			f.send(state(0x0A), protocol.Encode(protocol.Frame{Type: protocol.TypeNotify, Cmd: 0x1F49, Payload: []byte{0xC1}}))
+		}
+	}}
+	if _, out := run(t, f, "hold", "--for", "100ms"); len(f.written()) != 2 {
+		t.Errorf("wrote %v:\n%s", f.written(), out)
+	}
+}

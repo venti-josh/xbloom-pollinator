@@ -138,6 +138,7 @@ func (f *fake) written() []string {
 }
 
 var testPace = pace{
+	beforeWake:   10 * time.Millisecond,
 	sessionStart: time.Millisecond,
 	handshake:    5 * time.Millisecond,
 	dose:         time.Millisecond,

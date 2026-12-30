@@ -196,8 +196,55 @@ func (s *session) cancel(ctx context.Context) int {
 	return 1
 }
 
+// The signs of a machine left alone (docs/protocol.md, "Machine states").
+const (
+	stateResting = 0x0A
+	cmdAsleep    = 0x1F49
+)
+
+// wakeUp listens until the connection ends. The first time the machine rests,
+// and every time it falls asleep, it repeats the handshake a while later, to see
+// whether that wakes it. It sends nothing if the machine reports a state in
+// between: someone may be using it.
+func (s *session) wakeUp(ctx context.Context) (ending, error) {
+	rested := false
+	for {
+		var sign string
+		end := s.listen(ctx, -1, func(f protocol.Frame) bool {
+			state, ok := stateOf(f)
+			switch {
+			case ok && state == stateResting && !rested:
+				rested, sign = true, "rests"
+			case f.Type == protocol.TypeNotify && f.Cmd == cmdAsleep:
+				sign = "sleeps"
+			default:
+				return false
+			}
+			return true
+		})
+		if end != matched {
+			return end, nil
+		}
+		s.logf("the machine %s: handshake in %s", sign, s.pace.beforeWake)
+		switch s.listen(ctx, s.pace.beforeWake, func(f protocol.Frame) bool { _, ok := stateOf(f); return ok }) {
+		case closed:
+			return closed, nil
+		case matched:
+			s.logf("the machine reported a state by itself: nothing sent")
+			continue
+		}
+		if ctx.Err() != nil {
+			return waited, nil
+		}
+		if end, err := s.handshake(ctx); err != nil || end == closed {
+			return end, err
+		}
+	}
+}
+
 // hold stays connected for d, reconnecting after each drop.
-func (s *session) hold(ctx context.Context, d time.Duration) int {
+// With wake it also tries to wake the machine: see wakeUp.
+func (s *session) hold(ctx context.Context, d time.Duration, wake bool) int {
 	ctx, stop := context.WithTimeout(ctx, d)
 	defer stop()
 	defer s.disconnect()
@@ -239,7 +286,11 @@ func (s *session) hold(ctx context.Context, d time.Duration) int {
 		end, err := s.handshake(ctx)
 		if err == nil && end != closed {
 			backoff = s.pace.retry
-			end = s.listen(ctx, -1, nil)
+			if wake {
+				end, err = s.wakeUp(ctx)
+			} else {
+				end = s.listen(ctx, -1, nil)
+			}
 		}
 		s.flush()
 		if ctx.Err() != nil {

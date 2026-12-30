@@ -64,7 +64,7 @@ func (r *redactor) render(b []byte) rxFrame {
 	f, err := protocol.Decode(b)
 	rx := rxFrame{frame: f, ok: err == nil}
 	switch {
-	case len(b) > 3 && b[3] == infoLowByte:
+	case len(b) > 3 && b[3] == infoLowByte && !(err == nil && plain(f)):
 		r.machineInfo(&rx, b, err)
 	case r.hideUnknown && !r.off && !(err == nil && plain(f)):
 		rx.hex, rx.desc = hidden(b), "data hidden"
@@ -113,6 +113,9 @@ func hidden(b []byte) string {
 	head := 0
 	if len(b) >= 9 && b[0] == 0x58 && (b[1] == 0x01 || b[1] == 0x02) {
 		head = 9
+	}
+	if len(bytes.Trim(b[head:], "\x00")) == 0 {
+		return fmt.Sprintf("%x[%d zero bytes]", b[:head], len(b)-head)
 	}
 	return fmt.Sprintf("%x[%d bytes hidden]", b[:head], len(b)-head)
 }
@@ -280,6 +283,7 @@ func (r *redactor) text(s string) string {
 // stateNames are the machine states of docs/protocol.md.
 var stateNames = map[byte]string{
 	0x01: "idle",
+	0x0A: "at rest for five minutes",
 	0x0C: "refused: no water",
 	0x0F: "refused: no beans",
 	0x10: "brewing (pouring)",
