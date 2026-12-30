@@ -583,7 +583,7 @@ dial:
 - Two slots had flags `0x12`. The third, a recipe without grinding, had `0x15`.
   In the app the first two recipes use the Omni dripper and the third the cup
   type "Other", so the low half is most likely the cup type: 2 Omni, 5 other.
-  We send `0x12` for every slot.
+  We send `0x12` or `0x15`, by the recipe's cup.
 
 Our program still switches to Pro mode as [B] describes. Neither way has been
 tried from it on a real machine.
