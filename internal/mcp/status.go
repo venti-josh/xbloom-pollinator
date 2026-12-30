@@ -226,6 +226,8 @@ func (x look) inTheWay() string {
 		return "The link dropped during the last brew, so the machine has to rest for half a minute first. Look again then."
 	case running:
 		return "The machine says that it rests, but too soon for a finished brew: it may still be brewing. Wait half a minute, or call cancel_brew."
+	case x.loaded && state == protocol.Asleep: // it may not answer a cancel
+		return "The last recipe may still be loaded or about to start. cancel_brew clears it, but the machine is asleep: if that doesn't work, the person has to wake it first."
 	case x.loaded:
 		return "The last recipe may still be loaded or about to start. cancel_brew clears it."
 	}

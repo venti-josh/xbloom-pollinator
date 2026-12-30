@@ -307,7 +307,7 @@ mode [M] ([captures/pi-hold.log](captures/pi-hold.log),
   look at the screen.
 - A held connection does not keep the machine awake, and sleep does not end the
   connection: it lasted an hour with no drop.
-- Session start and the status handshake wake it. `0x41` came within a second,
+- Session start and the status handshake wake it. `0x41` came within a second and a half,
   from `0x0A` and from sleep, and after sleep `0x1F4B` came first. The weights were
   real again, and the five and ten minutes started over. A new connection with the
   same two commands also woke it.
@@ -711,7 +711,8 @@ has its shape with made-up values.
 
 What the import does where our recipe cannot say the same thing: agitation after
 a pour becomes agitate; agitation before a pour and bypass water are left out; a
-tea recipe is refused. Each of the first two is written in the recipe's notes.
+tea recipe is refused. An xPod recipe, and any cup type not in the table, becomes one
+for another cup. Agitation, bypass water and an xPod are written in the recipe's notes.
 
 ## Unknown
 

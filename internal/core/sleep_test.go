@@ -236,6 +236,27 @@ func TestAMachineThatWakesBusy(t *testing.T) {
 	}
 }
 
+// The machine doesn't answer the cancel, but got no recipe and was last at rest.
+func TestCancelWhileTheMachineStaysSilent(t *testing.T) {
+	eachWrite(t, func(r *rig, write func(r *rig) *call) {
+		r.set(func(b *fakemachine.Behavior) { b.StaysAsleep, b.Mute = true, true })
+		before := len(r.m.Frames())
+		c := write(r)
+		r.clock.Advance(time.Second)
+		r.cancel().want(nil)
+		c.want(ErrCancelled)
+		cancels := 0
+		for _, cmd := range r.codes(before) {
+			if cmd == cmdCancel {
+				cancels++
+			}
+		}
+		if cancels != 1 {
+			t.Fatalf("sent %#04x, want one cancel", r.codes(before))
+		}
+	})
+}
+
 func TestCancelWhileTheMachineWakes(t *testing.T) {
 	for _, after := range []time.Duration{0, 300 * time.Millisecond, 700 * time.Millisecond, 2400 * time.Millisecond} {
 		eachWrite(t, func(r *rig, write func(r *rig) *call) {
