@@ -1,0 +1,38 @@
+2026-12-30T21:30:46.956Z -- connected and subscribed
+2026-12-30T21:30:46.976Z -- longest write this connection takes: 244 bytes
+2026-12-30T21:30:46.990Z tx 580101a41f1400000001b900000001000000bdd1  session start
+2026-12-30T21:30:47.369Z rx 580207a41f0c000000c190b8  acknowledgement of 0x1FA4 (session start)
+2026-12-30T21:30:47.439Z rx 580207499e4b000000c1xxxxxxxxxxxxxxxxxxxxxxxxxxffffffffffff5631322e30442e353030xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx91327856xxxxxxxxxxxxxxxxxxxx  machine information: serial [redacted], firmware "V12.0D.500", 34 further bytes not decoded and hidden except a known mode value
+2026-12-30T21:30:47.510Z tx 580101561f0c00000001c015  status handshake
+2026-12-30T21:30:47.906Z rx 580207561f1c000000c1000000000000000000000000001000410373  acknowledgement of 0x1F56 (status handshake)
+2026-12-30T21:30:48.348Z rx 580207571f10000000c11d000000b867  state 0x1D: receiving a recipe
+2026-12-30T21:30:49.300Z rx 580207571f10000000c1410000009a25  state 0x41: brew complete, or Auto mode
+2026-12-30T21:30:57.513Z -- water weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-30T21:30:57.513Z -- cup weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-30T21:32:07.512Z -- cup weight: 47 readings, 0.0 to 6.7 g, last 0.0 g
+2026-12-30T21:32:17.514Z -- cup weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-30T21:35:47.957Z rx 580207571f10000000c10a00000038f3  state 0x0A: at rest for five minutes
+2026-12-30T21:35:47.957Z -- the machine rests: handshake in 20s
+2026-12-30T21:36:08.000Z tx 580101a41f1400000001b900000001000000bdd1  session start
+2026-12-30T21:36:08.386Z rx 580207a41f0c000000c190b8  acknowledgement of 0x1FA4 (session start)
+2026-12-30T21:36:08.461Z rx 580207499e4b000000c1xxxxxxxxxxxxxxxxxxxxxxxxxxffffffffffff5631322e30442e353030xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx91327856xxxxxxxxxxxxxxxxxxxx  machine information: serial [redacted], firmware "V12.0D.500", 34 further bytes not decoded and hidden except a known mode value
+2026-12-30T21:36:08.514Z tx 580101561f0c00000001c015  status handshake
+2026-12-30T21:36:08.910Z rx 580207561f0c000000c17a18  acknowledgement of 0x1F56 (status handshake)
+2026-12-30T21:36:09.357Z rx 580207571f10000000c1410000009a25  state 0x41: brew complete, or Auto mode
+2026-12-30T21:39:08.516Z -- cup weight: 47 readings, 0.0 to 1.3 g, last 0.0 g
+2026-12-30T21:39:18.518Z -- cup weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-30T21:41:09.014Z rx 580207571f10000000c10a00000038f3  state 0x0A: at rest for five minutes
+2026-12-30T21:46:08.571Z rx 580207491f0c000000c147b4  code 0x1F49 (8009)
+2026-12-30T21:46:08.574Z -- the machine sleeps: handshake in 20s
+2026-12-30T21:46:18.581Z -- cup weight: 65 readings, 50.0 to 50.0 g, last 50.0 g
+2026-12-30T21:46:28.603Z tx 580101a41f1400000001b900000001000000bdd1  session start
+2026-12-30T21:46:28.681Z rx 580207a41f0c000000c190b8  acknowledgement of 0x1FA4 (session start)
+2026-12-30T21:46:28.844Z rx 5802074b1f0c000000c1fc83  code 0x1F4B (8011)
+2026-12-30T21:46:29.125Z tx 580101561f0c00000001c015  status handshake
+2026-12-30T21:46:29.289Z rx 580207571f10000000c1410000009a25  state 0x41: brew complete, or Auto mode
+2026-12-30T21:46:29.371Z rx 580207499e4b000000c1xxxxxxxxxxxxxxxxxxxxxxxxxxffffffffffff5631322e30442e353030xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx91327856xxxxxxxxxxxxxxxxxxxx  machine information: serial [redacted], firmware "V12.0D.500", 34 further bytes not decoded and hidden except a known mode value
+2026-12-30T21:46:29.519Z rx 580207561f1c000000c1000000000000000000000000001000410373  acknowledgement of 0x1F56 (status handshake)
+2026-12-30T21:46:39.127Z -- cup weight: 120 readings, 0.0 to 50.0 g, last 0.0 g
+2026-12-30T21:46:49.129Z -- cup weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-30T21:49:45.071Z -- summary: ran 19m0.009s; notifications: 11002; drops: 0
+2026-12-30T21:49:45.073Z -- notification packets lost to a full buffer: 0

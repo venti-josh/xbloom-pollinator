@@ -1,0 +1,145 @@
+2026-12-30T20:27:33.380Z -- connected and subscribed
+2026-12-30T20:27:33.395Z -- longest write this connection takes: 244 bytes
+2026-12-30T20:27:33.414Z tx 580101a41f1400000001b900000001000000bdd1  session start
+2026-12-30T20:27:33.798Z rx 580207a41f0c000000c190b8  acknowledgement of 0x1FA4 (session start)
+2026-12-30T20:27:33.844Z rx 580207499e4b000000c1xxxxxxxxxxxxxxxxxxxxxxxxxxffffffffffff5631322e30442e353030xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx91327856xxxxxxxxxxxxxxxxxxxx  machine information: serial [redacted], firmware "V12.0D.500", 34 further bytes not decoded and hidden except a known mode value
+2026-12-30T20:27:33.945Z tx 580101561f0c00000001c015  status handshake
+2026-12-30T20:27:34.330Z rx 580207561f1c000000c1000000000000000000000000001000410373  acknowledgement of 0x1F56 (status handshake)
+2026-12-30T20:27:34.777Z rx 580207571f10000000c11d000000b867  state 0x1D: receiving a recipe
+2026-12-30T20:27:35.721Z rx 580207571f10000000c1410000009a25  state 0x41: brew complete, or Auto mode
+2026-12-30T20:27:43.947Z -- water weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-30T20:27:43.948Z -- cup weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-30T20:29:13.950Z -- cup weight: 47 readings, 0.0 to 17.2 g, last 0.0 g
+2026-12-30T20:29:23.949Z -- cup weight: 49 readings, 0.0 to 0.0 g, last 0.0 g
+2026-12-30T20:32:34.207Z rx 580207571f10000000c10a00000038f3  state 0x0A: unknown
+2026-12-30T20:37:33.791Z rx 580207491f0c000000[3 bytes hidden]  machine information: unexpected layout, data hidden
+2026-12-30T20:37:43.947Z -- cup weight: 70 readings, 50.0 to 50.0 g, last 50.0 g
+2026-12-30T20:39:19.551Z rx 58020700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000  unreadable: protocol: not a frame header
+2026-12-30T20:39:19.618Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.637Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.639Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.660Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.664Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.678Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.679Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.679Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.690Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.731Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.731Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.763Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.799Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.800Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.810Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.850Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.851Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.887Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.896Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.932Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.940Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.955Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:19.978Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T20:39:20.002Z rx [208 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.630Z rx 58020700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000  unreadable: protocol: not a frame header
+2026-12-30T21:00:40.641Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.661Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.688Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.689Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.690Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.690Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.714Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.735Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.752Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.774Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.787Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.810Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.833Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.866Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.872Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.881Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.915Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.955Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.956Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.964Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:40.995Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:41.020Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:41.041Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:00:41.041Z rx [210 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:07:14.247Z rx 580207155010000000c100004842  unreadable: protocol: frame is incomplete
+2026-12-30T21:07:14.750Z rx [3 bytes hidden]  unreadable: protocol: frame is incomplete, data hidden
+2026-12-30T21:11:41.611Z rx 58020700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000  unreadable: protocol: not a frame header
+2026-12-30T21:11:41.658Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.703Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.740Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.741Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.754Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.755Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.755Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.757Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.769Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.808Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.809Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.825Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.851Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.865Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.881Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.919Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.939Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.974Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:41.975Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:42.012Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:42.013Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:42.041Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:42.049Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:11:42.060Z rx [212 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.667Z rx 58020700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000  unreadable: protocol: not a frame header
+2026-12-30T21:13:32.673Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.703Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.704Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.723Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.733Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.734Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.772Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.772Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.795Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.833Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.834Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.854Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.867Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.908Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.946Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.946Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.963Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.966Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:32.987Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:33.036Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:33.037Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:33.047Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:33.081Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:13:33.095Z rx [211 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.482Z rx 58020700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000  unreadable: protocol: not a frame header
+2026-12-30T21:24:35.487Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.511Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.512Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.515Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.546Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.551Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.557Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.578Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.594Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.624Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.662Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.662Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.684Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.705Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.734Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.735Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.766Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.806Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.807Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.817Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.839Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.866Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.906Z rx [244 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:24:35.907Z rx [211 bytes hidden]  unreadable: protocol: not a frame header, data hidden
+2026-12-30T21:27:31.239Z -- summary: ran 1h0m0.003s; notifications: 26232; drops: 0
+2026-12-30T21:27:31.239Z -- notification packets lost to a full buffer: 0
