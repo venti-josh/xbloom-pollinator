@@ -120,6 +120,12 @@ install_new() {
 		useradd --system --user-group --home-dir /var/lib/pollinator --no-create-home --shell /usr/sbin/nologin pollinator || die "Could not create the user."
 	fi
 
+	# A new Raspberry Pi OS can come with Bluetooth switched off. It stays on after
+	# this, also after a restart of the Pi.
+	if ! rfkill unblock bluetooth; then
+		say "Could not switch Bluetooth on. If the page does not find the machine, see \"When something is wrong\" in the README." >&2
+	fi
+
 	# systemd runs this, so a lost connection does not end it. But its terminal is
 	# gone then, and writing there must not end it either.
 	trap '' HUP INT TERM PIPE

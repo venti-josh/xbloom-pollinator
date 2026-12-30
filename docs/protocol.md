@@ -14,7 +14,7 @@ every fact names where it came from.
 |-----|--------|
 | **[B]** | <https://github.com/Janczykkkko/xbloom-ble> (read at commit `1ce4110`). The file is named after the tag, for example [B protocol.py]. |
 | **[A]** | <https://github.com/matthewnitschke/xbloom-api-doc> (read at commit `82fe6d8`). Example: [A command-frame.md]. |
-| **[M]** | Measured by this project on its own machine: firmware `V12.0D.500`, from a macOS host, 2026-12-26. Logs are in [captures/](captures/); **[M, unpublished log]** marks what rests on a log that is not there. |
+| **[M]** | Measured by this project on its own machine: firmware `V12.0D.500`, from a macOS host on 2026-12-26 and from a Raspberry Pi Zero W on 2026-12-30. Logs are in [captures/](captures/); **[M, unpublished log]** marks what rests on a log that is not there. |
 | **[X]** | xBloom's own servers, seen on 2026-12-26: a reply to one public share link, the page it opens and that page's script. Used only under [Share links](#share-links). Not tried on the machine. |
 | **[I]** | The official iPhone app writing to the same machine, recorded by this project on 2026-12-30 on the phone, with its owner. The recording held all the phone's Bluetooth traffic, so it is not published. |
 
@@ -118,7 +118,8 @@ follows it (so data starts at offset 10).
 | `0x5015` (20501) | `15 50` | cup (coffee) weight | float32, grams |
 | `0x9E49` (40521) | `49 9e` [M] | machine information | see below |
 | `0x2CF6` (11510) | `f6 2c` | a preset slot was received | marker is `0xC2`, not `0xC1` |
-| `0x1F4B` (8011) | `4b 1f` | unknown; seen once, just after connecting [M] | none |
+| `0x1F49` (8009) | `49 1f` | fell asleep: see [Left alone](#left-alone) [M] | none |
+| `0x1F4B` (8011) | `4b 1f` | awake again, right after a session start [M] | none |
 
 Points where the sources differ or are thin:
 
@@ -256,6 +257,7 @@ The first data byte of a `0x1F57` notification. [B telemetry.py],
 | State | Meaning |
 |-------|---------|
 | `0x01` | idle; also after a brew, once the cup is lifted |
+| `0x0A` | at rest, five minutes after the last state: see [Left alone](#left-alone) [M] |
 | `0x0C` | refused: no water |
 | `0x0F` | refused: no beans; the machine waits |
 | `0x10` | brewing (pouring) |
@@ -283,6 +285,35 @@ The first data byte of a `0x1F57` notification. [B telemetry.py],
   `0x1D` is not a recipe being loaded. [M]
 - Connecting to a machine that had been left armed brought no state
   notification in the few seconds before we cancelled. [M]
+
+### Left alone
+
+Measured twice with the link held and nobody at the machine, which rested in Auto
+mode [M] ([captures/pi-hold.log](captures/pi-hold.log),
+[captures/pi-wake.log](captures/pi-wake.log)):
+
+| After | What the machine does |
+|-------|-----------------------|
+| 5 min | reports state `0x0A` |
+| 10 min | sends `0x1F49`; no more water weight comes, and the cup weight stays at exactly 50.0 g, which is not a reading |
+
+```
+580207571f10000000c10a00000038f3    state 0x0A, captured
+580207491f0c000000c147b4            0x1F49, captured
+5802074b1f0c000000c1fc83            0x1F4B, captured
+```
+
+- That `0x1F49` means asleep and `0x1F4B` awake is our reading of this. We did not
+  look at the screen.
+- A held connection does not keep the machine awake, and sleep does not end the
+  connection: it lasted an hour with no drop.
+- Session start and the status handshake wake it. `0x41` came within a second,
+  from `0x0A` and from sleep, and after sleep `0x1F4B` came first. The weights were
+  real again, and the five and ten minutes started over. A new connection with the
+  same two commands also woke it.
+- During sleep it sent five bursts of about 6 kB within an hour, at irregular
+  times. The first packet of each starts like a frame, with command and length 0,
+  and then holds zeros. We did not record the rest. They are not frames.
 
 ## Commands
 
@@ -687,11 +718,11 @@ tea recipe is refused. Each of the first two is written in the recipe's notes.
 - Whether anything can read the dial presets (above).
 - The preset flags for an xPod and for tea, and what changes if a recipe for
   another cup is written with `0x12`.
-- What the replies to 11506 and 11508, the `0x2D5D` frame, `0x1F4B` and the
+- What the replies to 11506 and 11508, the `0x2D5D` frame and the
   binary part of the machine information mean.
 - The meaning of `0x1FA8`.
-- Whether the machine sleeps. A held connection lasted 2 minutes 30 seconds with
-  no drop [M]; longer was not tried.
+- What the bursts of data during sleep hold, and whether a sleeping machine takes a
+  recipe without being woken first.
 - Anything in Pro mode.
 - What `ffe3` carries, and the brew progress notifications.
 - The bytes for the "RT" and "BP" temperatures.

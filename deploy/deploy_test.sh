@@ -108,6 +108,10 @@ END
 stub getent <<'END'
 [ ! -e "$T/no-bluez" ]
 END
+stub rfkill <<'END'
+echo "rfkill $*" >>"$T/calls"
+[ ! -e "$T/no-rfkill" ]
+END
 stub id <<'END'
 [ -e "$T/user" ]
 END
@@ -205,6 +209,7 @@ no_leftovers() {
 begin first-run
 run 0
 called useradd || bad "no user was created"
+called "rfkill unblock bluetooth" || bad "Bluetooth was not switched on"
 called "GOOS=linux GOARCH=arm GOARM=6 CGO_ENABLED=0" || bad "built for something else"
 [ "$(cat "$T/running")" = "$(now)" ] || bad "the new version does not run"
 cmp -s "$deploy/pollinator.service" "$T/etc/systemd/system/pollinator.service" || bad "the unit is not installed"
@@ -246,6 +251,11 @@ for status in \
 	run 0 --unclear-ok
 	[ "$(now)" != old ] || bad "did not go on"
 done
+
+begin bluetooth-stays-off
+touch "$T/no-rfkill"
+run 0
+says "Could not switch Bluetooth on"
 
 begin machine-off
 installed
