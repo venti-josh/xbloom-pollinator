@@ -17,11 +17,13 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/venti-josh/xbloom-pollinator/internal/brewlog"
 	"github.com/venti-josh/xbloom-pollinator/internal/core"
 	"github.com/venti-josh/xbloom-pollinator/internal/library"
 	"github.com/venti-josh/xbloom-pollinator/internal/link"
 	"github.com/venti-josh/xbloom-pollinator/internal/mcp"
 	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
+	"github.com/venti-josh/xbloom-pollinator/internal/recorder"
 	"github.com/venti-josh/xbloom-pollinator/internal/web"
 )
 
@@ -43,12 +45,14 @@ const (
 	coreLimit = 65 * time.Second
 	// answerLimit is for the last answers, once the core has let go of them.
 	answerLimit = 10 * time.Second
+	// recordLimit is for the last write of a brew's record.
+	recordLimit = 5 * time.Second
 	// linkLimit is how long the link's owner takes at most, by its own limit.
 	linkLimit = 45 * time.Second
 
 	// StopLimit is the longest that Run takes to return once its context has
 	// ended. TimeoutStopSec in deploy/pollinator.service has to be longer.
-	StopLimit = coreLimit + answerLimit + linkLimit
+	StopLimit = coreLimit + answerLimit + recordLimit + linkLimit
 )
 
 // Run serves the page and the agents, and keeps the link to the machine, until
@@ -75,6 +79,7 @@ func Run(ctx context.Context, c Config, transport link.Transport) error {
 	if err != nil {
 		return err
 	}
+	brews := brewlog.Open(filepath.Join(c.Data, "brews")) // Problem says if it can't be used
 
 	stopping, stop := context.WithCancel(ctx)
 	defer stop()
@@ -88,6 +93,13 @@ func Run(ctx context.Context, c Config, transport link.Transport) error {
 	})
 	server := web.Server(web.Guard(untilStopping(stopping, mux), c.Host))
 
+	recording, endRecord := context.WithCancel(context.Background())
+	defer endRecord()
+	recorded := make(chan struct{})
+	go func() {
+		defer close(recorded)
+		recorder.Run(recording, svc, owner, brews, c.Clock)
+	}()
 	linkCtx, letGo := context.WithCancel(context.Background())
 	defer letGo()
 	linked := make(chan error, 1)
@@ -141,6 +153,10 @@ func Run(ctx context.Context, c Config, transport link.Transport) error {
 		giveUp()
 		server.Close()
 		<-quiet
+	}
+	endRecord()
+	if !within(c.Clock, recordLimit, recorded) {
+		slog.Warn("the record of a brew could not be saved in time")
 	}
 	// Last, because the core needs the link to cancel a brew.
 	letGo()

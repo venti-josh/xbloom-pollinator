@@ -180,6 +180,7 @@ type Machine struct {
 	auto      bool
 	dose      int
 	waterML   int // of the loaded recipe
+	pours     []pour
 	incoming  [3][]byte
 	presets   [3][]byte
 	brewDose  int
@@ -217,6 +218,7 @@ func (m *Machine) PowerOff() {
 	defer m.mu.Unlock()
 	m.drop()
 	m.off, m.dose, m.waterML = true, 0, 0
+	m.pours = nil
 	m.state, m.nap, m.alone = m.idle(), up, m.clock.Now()
 	m.wake()
 }
@@ -635,7 +637,7 @@ func (m *Machine) handle(f protocol.Frame, raw []byte) error {
 			return fmt.Errorf("command %#04x with grind byte %#02x", f.Cmd, r.grind)
 		}
 		// What a real one does with these is not known, so nothing may send them.
-		if r.bypass || r.pours == 1 {
+		if r.bypass || len(r.pours) == 1 {
 			return fmt.Errorf("a load with bypass water or a single pour, which has not been tried: % x", p)
 		}
 		m.load(f.Cmd, r)
@@ -696,7 +698,7 @@ func (m *Machine) load(code uint16, r recipeBytes) {
 		m.send(invalidRecipe, 0xC1)
 		m.setState(m.idle())
 	default:
-		m.waterML = r.ml
+		m.waterML, m.pours = r.ml, r.pours
 		m.setState(loading)
 		m.setState(armed)
 	}
@@ -747,9 +749,12 @@ func (m *Machine) preset(slot int, raw []byte) {
 
 type recipeBytes struct {
 	ml, grind, ratio int
-	pours            int
+	pours            []pour
 	bypass           bool
 }
+
+// pour is what the weights need to know of one.
+type pour struct{ ml, pause int }
 
 // readRecipe reads a recipe payload without its leading 01.
 func readRecipe(b []byte) (recipeBytes, error) {
@@ -765,6 +770,7 @@ func readRecipe(b []byte) (recipeBytes, error) {
 	if len(pours) == 0 {
 		return r, bad
 	}
+	sum := 0 // of the pour's segments
 	for len(pours) > 0 {
 		// A pour over 127 ml begins with 4-byte segments of 127 ml. In a whole
 		// pour byte 5 is always 0; after a 4-byte segment it is a temperature.
@@ -778,16 +784,16 @@ func readRecipe(b []byte) (recipeBytes, error) {
 		if size == pourBytes && pours[7] == 0 {
 			// No flow: bypass water, which the ratio does not count. It has been
 			// seen only at the end, after a pour, with nothing else set.
-			if r.pours == 0 || len(pours) != size || !bytes.Equal(pours[2:], make([]byte, 6)) {
+			if len(r.pours) == 0 || len(pours) != size || !bytes.Equal(pours[2:], make([]byte, 6)) {
 				return r, bad
 			}
 			r.bypass = true
 			return r, nil
 		}
-		if size == pourBytes {
-			r.pours++
-		}
 		r.ml += int(pours[0])
+		if sum += int(pours[0]); size == pourBytes {
+			r.pours, sum = append(r.pours, pour{sum, (256 - int(pours[4])) & 0xFF}), 0
+		}
 		pours = pours[size:]
 	}
 	return r, nil

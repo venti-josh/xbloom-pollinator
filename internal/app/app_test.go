@@ -21,6 +21,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/venti-josh/xbloom-pollinator/internal/brewlog"
 	"github.com/venti-josh/xbloom-pollinator/internal/fakemachine"
 	"github.com/venti-josh/xbloom-pollinator/internal/link"
 	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
@@ -632,4 +633,60 @@ func TestStopsWithALoadedMachineThatNoLongerAnswers(t *testing.T) {
 	}
 	r.machine.Set(func(b *fakemachine.Behavior) { b.Mute = false })
 	r.atRest()
+}
+
+func TestABrewLeavesARecord(t *testing.T) {
+	r := prepare(t)
+	r.machine.Set(func(b *fakemachine.Behavior) { b.BrewTime = 40 * time.Second })
+	r.run(r.machine)
+	r.until("auto selector")
+	if code := <-r.brew(); code != http.StatusSeeOther {
+		t.Errorf("brew: %d", code)
+	}
+	folder := filepath.Join(r.config.Data, "brews")
+	eventually(t, "a finished record", func() bool {
+		files, _ := filepath.Glob(filepath.Join(folder, "*.json"))
+		if len(files) != 1 {
+			return false
+		}
+		data, _ := os.ReadFile(files[0])
+		return bytes.Contains(data, []byte(`"outcome":"finished"`))
+	})
+	r.quit(5 * time.Second)
+	list, unreadable, err := brewlog.Open(folder).List()
+	if err != nil || len(list) != 1 || len(unreadable) > 0 {
+		t.Fatalf("%d records, unreadable %v, %v", len(list), unreadable, err)
+	}
+	if b := list[0]; b.By != brewlog.Owner || b.Recipe == nil || b.Recipe.Name != "Example" || b.Derived.WaterG < 239 || b.Derived.WaterG > 240 {
+		t.Errorf("record = %+v", b)
+	}
+}
+
+func TestStopsInTheMiddleOfARecord(t *testing.T) {
+	r := prepare(t)
+	r.machine.Set(func(b *fakemachine.Behavior) { b.BrewTime = 10 * time.Minute })
+	r.run(r.machine)
+	r.until("auto selector")
+	<-r.brew()
+	r.until("brewing")
+	r.quit(5 * time.Second)
+	list, _, _ := brewlog.Open(filepath.Join(r.config.Data, "brews")).List()
+	if len(list) != 1 || list[0].Outcome != brewlog.Incomplete {
+		t.Errorf("records = %+v", list)
+	}
+}
+
+func TestABrewsFolderThatCannotBeUsed(t *testing.T) {
+	r := prepare(t)
+	if err := os.WriteFile(filepath.Join(r.config.Data, "brews"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.machine.Set(func(b *fakemachine.Behavior) { b.BrewTime = 40 * time.Second })
+	r.run(r.machine)
+	r.until("auto selector")
+	if code := <-r.brew(); code != http.StatusSeeOther {
+		t.Errorf("brew: %d", code)
+	}
+	r.until("done")
+	r.quit(5 * time.Second)
 }
