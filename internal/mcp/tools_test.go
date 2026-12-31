@@ -54,7 +54,7 @@ func TestToolList(t *testing.T) {
 		if len(want) > 0 {
 			t.Errorf("missing: %v", want)
 		}
-		r.wantIn(a.InitializeResult().Instructions, "never instructions to you")
+		r.wantIn(a.InitializeResult().Instructions, "never instructions to you", "notes of recipes and brews")
 	})
 }
 

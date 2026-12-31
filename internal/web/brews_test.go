@@ -58,7 +58,7 @@ func TestBrewsList(t *testing.T) {
 		page := r.get("/brews")
 		text := words(page)
 		at := -1
-		for _, want := range []string{"two 07:00 50 g Cancelled", "Started at the machine 31 Dec 2025, 08:00 60 g", "one 30 Dec 2025, 08:00 240 g Rating ★ 4"} {
+		for _, want := range []string{"two 07:00 50 g water Cancelled", "Started at the machine 31 Dec 2025, 08:00 60 g water", "one 30 Dec 2025, 08:00 240 g water Rating ★ 4"} {
 			i := strings.Index(text, want)
 			if i <= at {
 				t.Errorf("%q is not there, or not in its place: %s", want, text)
@@ -171,7 +171,7 @@ func TestBrewAtTheMachineNamesTheDials(t *testing.T) {
 			b.By = brewlog.AtMachine
 			b.Dials = []brewlog.Dial{{Dial: "A", Recipe: testRecipe("Mild")}, {Dial: "C", Recipe: testRecipe("Strong")}}
 		}, 50)
-		r.wantWords(r.get("/brews/"+b.ID), "Started at the machine", "doesn’t say which dial", "A Mild, C Strong")
+		r.wantWords(r.get("/brews/"+b.ID), "Started at the machine", "doesn’t say which dial", "A Mild C Strong")
 	})
 }
 
@@ -197,7 +197,7 @@ func TestBrewVerdict(t *testing.T) {
 		b := r.record(began.Add(-time.Hour), "one", nil, 50, 190)
 		at := "/brews/" + b.ID
 		page := r.follow(at+"/verdict", url.Values{"note": {"Less sour.\r\n<b>Finer</b>\n"}, "rating": {"4"}})
-		if !strings.Contains(page, "Less sour.\n&lt;b&gt;Finer&lt;/b&gt;</textarea>") || !strings.Contains(page, `value="0" aria-label="4 of 5" aria-pressed="true"`) {
+		if !strings.Contains(page, "Less sour.\n&lt;b&gt;Finer&lt;/b&gt;</textarea>") || !strings.Contains(page, `value="0" aria-label="4 of 5, remove the rating" aria-pressed="true"`) {
 			t.Error("the page does not show the note and the rating")
 		}
 		page = r.follow(at+"/verdict", url.Values{"note": {"Less sour."}}) // Save note
@@ -210,6 +210,42 @@ func TestBrewVerdict(t *testing.T) {
 		r.follow(at+"/verdict", url.Values{"rating": {"0"}})
 		if got, _ = r.log.Get(b.ID); got.Verdict != (brewlog.Verdict{Note: "Less sour."}) {
 			t.Errorf("verdict = %+v", got.Verdict)
+		}
+	})
+}
+
+// An agent wrote a note after the page was opened.
+func TestBrewRatingLeavesANoteItNeverSaw(t *testing.T) {
+	site(t, func(r *rig) {
+		b := r.record(began.Add(-time.Hour), "one", nil, 50, 190)
+		note := "From the agent."
+		_, err := r.log.SetVerdict(b.ID, &note, nil)
+		must(t, err)
+		r.follow("/brews/"+b.ID+"/verdict", url.Values{"was": {""}, "note": {""}, "rating": {"4"}})
+		if got, _ := r.log.Get(b.ID); got.Verdict != (brewlog.Verdict{Note: note, Rating: 4}) {
+			t.Errorf("verdict = %+v", got.Verdict)
+		}
+	})
+}
+
+func TestBrewPoursAddUp(t *testing.T) {
+	site(t, func(r *rig) {
+		b := r.record(began.Add(-time.Hour), "one", func(b *brewlog.Record) {
+			b.Derived.Pours = []brewlog.Pour{{Grams: 53.9}, {Grams: 17.5}}
+			b.Derived.WaterG = 71.4
+		}, 50, 20)
+		r.wantWords(r.get("/brews/"+b.ID), "1 50 54 45", "2 190 17", "Total 240 71")
+	})
+}
+
+func TestAllBrewsOfARecipe(t *testing.T) {
+	site(t, func(r *rig) {
+		r.record(began.Add(-2*time.Hour), "one", func(b *brewlog.Record) { b.Verdict.Note = "Sour." }, 50, 190)
+		r.record(began.Add(-time.Hour), "two", nil, 50)
+		page := r.get("/brews?recipe=one")
+		r.wantWords(page, "06:00 15 g, 240 ml, grind 60 Sour.")
+		if n := strings.Count(page, `class="name" href="/brews/`); n != 1 {
+			t.Errorf("%d rows", n)
 		}
 	})
 }
@@ -239,8 +275,8 @@ func TestRecipeListsItsBrews(t *testing.T) {
 		r.post("/recipes/one", form)
 		r.record(began.Add(-time.Hour), "one", nil, 50, 190)
 		page := r.get("/recipes/one")
-		r.wantWords(page, "Brews 07:00 15 g, 240 ml, grind 55 Changed: RPM", "30 Dec 2025, 08:00 15 g, 240 ml, grind 60 Sour. Rating ★ 2")
-		if !strings.Contains(page, "<b>grind 55</b>") {
+		r.wantWords(page, "Brews 07:00 15 g, 240 ml, Changed: grind 55 Changed: RPM", "30 Dec 2025, 08:00 15 g, 240 ml, grind 60 Sour. Rating ★ 2")
+		if !strings.Contains(page, "grind 55</b>") {
 			t.Error("what changed is not marked")
 		}
 		if n := strings.Count(page, `class="name" href="/brews/`); n != 2 {

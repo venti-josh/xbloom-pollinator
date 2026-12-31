@@ -96,11 +96,14 @@ func (s *server) listBrews(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(list) > brewsShown {
-		list = list[:brewsShown]
 		b.Older = list[brewsShown-1].ID
 	}
-	for _, v := range list {
-		b.Rows = append(b.Rows, s.brewRowOf(v))
+	if b.Of != "" {
+		b.Rows = s.ofRecipe(list, brewsShown)
+	} else {
+		for _, v := range list[:min(len(list), brewsShown)] {
+			b.Rows = append(b.Rows, s.brewRowOf(v))
+		}
 	}
 	title := "Brews"
 	if b.Of != "" {
@@ -119,16 +122,23 @@ type besideView struct {
 	All  int // how many there are, if that is more
 }
 
-// beside lists the latest brews of a recipe, with what was changed since the one
-// before.
 func (s *server) beside(recipeID string) besideView {
 	all, _, err := s.log.List()
 	if err != nil {
 		slog.Error("could not read the brews", "error", err)
 	}
 	all = brewsOf(all, recipeID)
-	var v besideView
-	for i, b := range all[:min(len(all), brewsBeside)] {
+	v := besideView{Rows: s.ofRecipe(all, brewsBeside)}
+	if len(all) > brewsBeside {
+		v.All = len(all)
+	}
+	return v
+}
+
+// ofRecipe is the first brews of one recipe, with what was changed since the one
+// before.
+func (s *server) ofRecipe(all []brewlog.Record, most int) (rows []brewRow) {
+	for i, b := range all[:min(len(all), most)] {
 		row := s.brewRowOf(b)
 		var before *recipe.Recipe
 		if i+1 < len(all) {
@@ -136,12 +146,9 @@ func (s *server) beside(recipeID string) besideView {
 		}
 		row.Numbers, row.Also = numbers(*b.Recipe, before)
 		row.Note = b.Verdict.Note
-		v.Rows = append(v.Rows, row)
+		rows = append(rows, row)
 	}
-	if len(all) > brewsBeside {
-		v.All = len(all)
-	}
-	return v
+	return rows
 }
 
 // brewNow goes to the brew that runs, or to the last one.
@@ -159,6 +166,8 @@ func (s *server) brewNow(w http.ResponseWriter, r *http.Request) {
 
 type fact struct{ Name, Value string }
 
+type dialName struct{ Letter, Name string }
+
 // pourRow is a pour as it was planned, and as it was measured.
 type pourRow struct {
 	Name                string // its number, or that it is bypass water
@@ -175,7 +184,7 @@ type brewView struct {
 	Running      bool
 	Asking       bool // whether to delete it
 	Facts        []fact
-	Dials        []string
+	Dials        []dialName
 	Chart        *chart
 	Planned      bool
 	Pauses       bool // whether there is any
@@ -232,13 +241,20 @@ func (s *server) brewViewOf(b brewlog.Record) brewView {
 		v.Facts = append(v.Facts, fact{"First water after", span(*b.Derived.FirstWaterMS)})
 	}
 	if !b.Ended.IsZero() {
-		v.Facts = append(v.Facts, fact{"Whole brew", span(b.Ended.Sub(b.Started).Milliseconds())})
+		lasted := "Ran for"
+		switch b.Outcome {
+		case brewlog.Finished:
+			lasted = "Whole brew"
+		case brewlog.Incomplete:
+			lasted = "Seen for"
+		}
+		v.Facts = append(v.Facts, fact{lasted, span(b.Ended.Sub(b.Started).Milliseconds())})
 	}
 	if v.Chart == nil { // which says it
 		v.Facts = append(v.Facts, fact{"In the cup", grams(b.Derived.CupG)})
 	}
 	for _, d := range b.Dials {
-		v.Dials = append(v.Dials, d.Dial+" "+rowOf(d.Recipe).Name)
+		v.Dials = append(v.Dials, dialName{d.Dial, rowOf(d.Recipe).Name})
 	}
 	v.pours(b)
 	for _, line := range strings.Split(b.Verdict.Note, "\n") {
@@ -284,6 +300,7 @@ func (v *brewView) pours(b brewlog.Record) {
 	if bypass > 0 {
 		planned = append(planned, recipe.Pour{VolumeML: bypass})
 	}
+	sum := 0.0 // of the pours; each is rounded so that they add up to the total
 	for i := range max(len(found), len(planned)) {
 		row := pourRow{Name: strconv.Itoa(i + 1)}
 		if bypass > 0 && i == last {
@@ -297,7 +314,8 @@ func (v *brewView) pours(b brewlog.Record) {
 		}
 		if i < len(found) {
 			p := found[i]
-			row.Water = strconv.FormatFloat(math.Round(p.Grams), 'f', 0, 64)
+			row.Water = strconv.FormatFloat(math.Round(sum+p.Grams)-math.Round(sum), 'f', 0, 64)
+			sum += p.Grams
 			if p.Partial {
 				row.Water += "+"
 				v.Part = "+ means that only a part of this pour was seen."
@@ -332,8 +350,10 @@ func (s *server) verdict(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var note *string
 	if r.PostForm.Has("note") {
-		text := strings.TrimSpace(strings.ReplaceAll(r.PostForm.Get("note"), "\r\n", "\n"))
-		note = &text
+		text := noteIn(r, "note")
+		if !r.PostForm.Has("was") || text != noteIn(r, "was") { // else an agent may have written one since
+			note = &text
+		}
 	}
 	var rating *int
 	if text := r.PostForm.Get("rating"); text != "" {
@@ -345,6 +365,10 @@ func (s *server) verdict(w http.ResponseWriter, r *http.Request) {
 	}
 	_, err := s.log.SetVerdict(id, note, rating)
 	s.logged(w, r, brewPath(id), brewPath(id), err)
+}
+
+func noteIn(r *http.Request, field string) string {
+	return strings.TrimSpace(strings.ReplaceAll(r.PostForm.Get(field), "\r\n", "\n"))
 }
 
 func (s *server) deleteBrew(w http.ResponseWriter, r *http.Request) {

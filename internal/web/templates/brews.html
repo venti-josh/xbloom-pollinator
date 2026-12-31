@@ -8,9 +8,9 @@
 {{end}}{{template "notice" $}}{{with .Trouble}}<p class="notice" role="alert">{{.}}</p>
 {{end}}<section>
 <div class="heading">{{if .Of}}<h1>Brews</h1>{{else}}{{template "tabs" "Brews"}}{{end}}</div>
-{{if .Rows}}<ul class="rows brews">
+{{if and .Of .Rows}}{{template "brewsOf" .Rows}}{{else if .Rows}}<ul class="rows brews">
 {{range .Rows}}<li><div class="what"><a class="name" href="/brews/{{.ID}}">{{.Name}}</a></div>
-<span class="numbers"><span>{{.When}}</span><span>{{.Water}}</span><span>{{.Outcome}}</span></span>
+<span class="numbers"><span>{{.When}}</span><span>{{.Water}} water</span><span>{{.Outcome}}</span></span>
 {{template "rating" .Rating}}</li>
 {{end}}</ul>
 {{else if not .Trouble}}<p class="quiet">No brews yet. Each one is kept here from its first second.</p>
@@ -23,16 +23,18 @@
 
 {{define "beside"}}{{with .Rows}}<section class="beside">
 <h2>Brews</h2>
-<ul class="rows">
+{{template "brewsOf" .}}</section>
+{{end}}{{end}}
+
+{{define "brewsOf"}}<ul class="rows of">
 {{range .}}<li><div class="what"><a class="name" href="/brews/{{.ID}}">{{.When}}</a>
-<span class="tabular">{{range $i, $n := .Numbers}}{{if $i}}, {{end}}{{if .Changed}}<b>{{.Text}}</b>{{else}}<span class="whole">{{.Text}}</span>{{end}}{{end}}</span>
+<span class="tabular">{{range $i, $n := .Numbers}}{{if $i}}, {{end}}{{if .Changed}}<b><span class="unseen">Changed: </span>{{.Text}}</b>{{else}}<span class="whole">{{.Text}}</span>{{end}}{{end}}</span>
 {{with .Also}}<span class="quiet">Changed: {{.}}</span>
 {{end}}{{with .Outcome}}<span class="quiet">{{.}}</span>
 {{end}}{{with .Note}}<p class="note">{{.}}</p>{{end}}</div>
 {{template "rating" .Rating}}</li>
 {{end}}</ul>
-</section>
-{{end}}{{end}}
+{{end}}
 
 {{define "chart"}}<figure class="chart" data-points="{{.Points}}" data-seconds="{{.Seconds}}">
 <figcaption><span class="key water">Water <b data-read="water"></b></span><span class="key cup">Cup <b data-read="cup"></b></span><span class="quiet" data-read="time"></span></figcaption>
@@ -53,15 +55,17 @@
 <form method="post" action="/brews/{{.ID}}/delete" class="pair" data-wait="Deleting…"><button class="danger" name="confirmed" value="yes">Delete</button><a class="button" href="/brews/{{.ID}}">Keep it</a></form></div>
 {{end}}<div id="live" class="brew"{{if .Running}} data-live{{end}}>
 <div><h1 class="big-name">{{.Name}}</h1>
-<p class="quiet about">{{range .About}}<span>{{.}}</span> {{end}}{{if .Recipe}}<a href="{{.Recipe}}">{{if .Changed}}The recipe as it was{{else}}Recipe{{end}}</a>{{end}}</p>
+<p class="quiet about">{{range .About}}<span>{{.}}</span> {{end}}{{if .Recipe}}<a class="reach" href="{{.Recipe}}">{{if .Changed}}The recipe as it was{{else}}Recipe{{end}}</a>{{end}}</p>
 {{with .Outcome}}<p>{{.}}</p>
-{{end}}{{if .Dials}}<p class="quiet">The machine doesn’t say which dial it was. They had {{range $i, $d := .Dials}}{{if $i}}, {{end}}{{$d}}{{end}}.</p>
+{{end}}{{if .Dials}}<p class="quiet">The machine doesn’t say which dial it was:</p>
+<ul class="dials">{{range .Dials}}<li><span class="letter">{{.Letter}}</span> {{.Name}}</li>{{end}}</ul>
 {{end}}</div>
 <dl class="sums">
 {{range .Facts}}<div><dt>{{.Name}}</dt><dd>{{.Value}}</dd></div>
 {{end}}</dl>
 {{if not .Running}}<form method="post" action="/brews/{{.ID}}/verdict" class="verdict" data-note>
-<div class="stars" role="group" aria-label="Rating">{{range .Ratings}}<button name="rating" value="{{if eq . $.Body.Verdict.Rating}}0{{else}}{{.}}{{end}}" aria-label="{{.}} of 5" aria-pressed="{{eq . $.Body.Verdict.Rating}}"{{if le . $.Body.Verdict.Rating}} class="on"{{end}}>★</button>{{end}}</div>
+<div class="stars" role="group" aria-label="Rating">{{range .Ratings}}<button name="rating" value="{{if eq . $.Body.Verdict.Rating}}0{{else}}{{.}}{{end}}" aria-label="{{.}} of 5{{if eq . $.Body.Verdict.Rating}}, remove the rating{{end}}" aria-pressed="{{eq . $.Body.Verdict.Rating}}"{{if le . $.Body.Verdict.Rating}} class="on"{{end}}>{{if le . $.Body.Verdict.Rating}}★{{else}}☆{{end}}</button>{{end}}</div>
+<input type="hidden" name="was" value="{{.Verdict.Note}}">
 <label><span class="unseen">Note</span><textarea name="note" rows="{{.Rows}}" maxlength="4000" placeholder="How was it?">
 {{.Verdict.Note}}</textarea></label>
 <button class="keep">Save note</button>
@@ -69,8 +73,8 @@
 {{end}}{{with .Chart}}{{template "chart" .}}
 {{end}}{{if .Pours}}<div>{{with .Differ}}<p class="quiet">{{.}}</p>
 {{end}}<table class="pours">
-<thead><tr><th rowspan="2" scope="col">Pour</th><th colspan="{{if .Planned}}2{{else}}1{{end}}" scope="colgroup">Water, g</th>{{if .Pauses}}<th colspan="{{if .Planned}}2{{else}}1{{end}}" scope="colgroup">Pause after, s</th>{{end}}</tr>
-<tr>{{if .Planned}}<th scope="col">Planned</th>{{end}}<th scope="col">Measured</th>{{if .Pauses}}{{if .Planned}}<th scope="col">Planned</th>{{end}}<th scope="col">Measured</th>{{end}}</tr></thead>
+<thead><tr><th{{if .Planned}} rowspan="2"{{end}} scope="col">Pour</th><th colspan="{{if .Planned}}2{{else}}1{{end}}" scope="colgroup">Water, g</th>{{if .Pauses}}<th colspan="{{if .Planned}}2{{else}}1{{end}}" scope="colgroup">Pause after, s</th>{{end}}</tr>
+{{if .Planned}}<tr><th scope="col">Planned</th><th scope="col">Measured</th>{{if .Pauses}}<th scope="col">Planned</th><th scope="col">Measured</th>{{end}}</tr>{{end}}</thead>
 <tbody>{{range .Pours}}
 <tr><th scope="row">{{.Name}}</th>{{if $.Body.Planned}}<td class="quiet">{{.PlannedWater}}</td>{{end}}<td>{{.Water}}</td>{{if $.Body.Pauses}}{{if $.Body.Planned}}<td class="quiet">{{.PlannedPause}}</td>{{end}}<td>{{.Pause}}</td>{{end}}</tr>{{end}}</tbody>
 <tfoot><tr><th scope="row">Total</th>{{if .Planned}}<td class="quiet">{{.PlannedTotal}}</td>{{end}}<td>{{.Total}}</td>{{if .Pauses}}{{if .Planned}}<td></td>{{end}}<td></td>{{end}}</tr></tfoot>

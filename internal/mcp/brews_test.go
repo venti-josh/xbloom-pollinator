@@ -1,8 +1,6 @@
 package mcp
 
 import (
-	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -103,22 +101,5 @@ func TestRateBrew(t *testing.T) {
 		running := r.record(began, "one", func(b *brewlog.Record) { b.Outcome = brewlog.Running })
 		r.log.Live(running)
 		a.call("rate_brew", args{"id": running.ID, "rating": 3}).fails(brewlog.ErrRunning.Error())
-	})
-}
-
-func TestNoToolDeletesABrew(t *testing.T) {
-	kitchen(t, func(r *rig) {
-		a := r.agent("test")
-		defer a.Close()
-		list, err := a.ListTools(context.Background(), nil)
-		must(t, err)
-		for _, tool := range list.Tools {
-			if strings.Contains(tool.Name, "brew") && strings.Contains(tool.Name, "delete") {
-				t.Errorf("there is a tool %s", tool.Name)
-			}
-		}
-		if text := a.InitializeResult().Instructions; !strings.Contains(text, "notes of recipes and brews") {
-			t.Errorf("the instructions don't say that notes on brews are data: %s", text)
-		}
 	})
 }
