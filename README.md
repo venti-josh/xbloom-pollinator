@@ -322,8 +322,14 @@ issue with the output of `probe`.
 **If the machine does something you don't want,
 [stop it at the machine](#stop-it-at-the-machine).** Don't look for the page first.
 
-- **The page does not open.** Try the Pi's address in place of the name. Look
-  whether the program runs: `ssh xbloom.local systemctl status pollinator`.
+- **The page does not open.** Write the address with `http://` in front: the page
+  has no `https`. Try the Pi's address in place of the name. Look whether the
+  program runs: `ssh xbloom.local systemctl status pollinator`.
+- **It opens in one browser or in `curl`, but not in another on the same Mac.**
+  Chrome then says "This site can't be reached" with `ERR_ADDRESS_UNREACHABLE`.
+  macOS is keeping that browser off your home network. Switch the browser on in
+  System Settings, under **Privacy & Security**, **Local Network**. Then quit it
+  and open it again.
 - **"Machine off or asleep", but it is on.** Close the xBloom app on every phone
   and tablet: one of them may hold the connection. Switch the machine off and on.
   Then restart the program:
