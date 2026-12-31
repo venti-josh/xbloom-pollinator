@@ -28,6 +28,8 @@ before you rely on it.
   any earlier version.
 - Reads a recipe from an xBloom share link.
 - Puts three recipes on the machine's dials A, B and C.
+- Keeps a record of every brew: the recipe as it was, the water and the cup over
+  time, and what you thought of the coffee.
 - Starts a brew from the page, after asking whether cup and water are in place,
   and cancels one.
 - Lets go of the machine so that the xBloom app can connect, and takes it back.
@@ -168,6 +170,9 @@ brew that is already pouring goes on at the machine.
 - **A, B or C** beside a recipe is the dial it is on. **Dials** changes that.
 - **History**, in the menu on a recipe's page, has its earlier versions. Deleted
   recipes can be brought back.
+- **Brews**, beside **Recipes**, lists every brew. Each has its own page with
+  what was planned beside what was measured, and room for a rating and a note. A
+  recipe's page lists its own brews, with what you changed between them in bold.
 - **The icon at the top right** opens the settings.
 
 ### Stop it at the machine
@@ -227,6 +232,8 @@ Agents may:
 - see what the machine is doing and what was last written to the dials;
 - list, read, write and delete recipes, and read share links. What they change is
   marked in the history, and you can undo it on the page;
+- read the records of your brews, and set the rating and the note of one. They
+  can't delete a record;
 - write the three dials;
 - cancel a brew;
 - start a brew. The agent has to state that a person has just checked cup and
@@ -243,6 +250,18 @@ They are on the Pi in `/var/lib/pollinator/recipes`: one text file for each, in
 a folder that is also a git repository with the history. The settings, and what
 was written to the dials, are in `/var/lib/pollinator/state.json`.
 
+### The records of your brews
+
+They are in `/var/lib/pollinator/brews`: one JSON file for each, named by when
+the brew began. A file has a copy of the recipe, every weight the machine reported (about
+ten a second), its states, and your note and rating. One takes less than 100 kB.
+Nothing is ever removed unless you delete a brew on its page, and that can't be
+undone.
+
+The machine does not say when a pour begins or ends. The program works that out from
+the weight of the water, and says so if it finds another number of pours than the
+recipe has.
+
 ### Back them up
 
 Once, let your user on the Pi read the folder:
@@ -251,21 +270,24 @@ Once, let your user on the Pi read the folder:
 ssh -t xbloom.local 'sudo usermod -aG pollinator "$USER"'
 ```
 
-After that, this makes a copy on your computer, history included:
+After that, this makes a copy of the recipes, with their history, and of the brews on your
+computer:
 
 ```sh
-ssh xbloom.local tar -C /var/lib/pollinator -czf - recipes > xbloom-recipes.tar.gz
+ssh xbloom.local tar -C /var/lib/pollinator -czf - recipes brews > xbloom-backup.tar.gz
 ```
 
 To put a copy back, for example on a new Pi where the program is installed:
 
 ```sh
-scp xbloom-recipes.tar.gz xbloom.local:
+scp xbloom-backup.tar.gz xbloom.local:
 ssh -t xbloom.local
 # and then on the Pi, when the machine is not brewing:
 sudo systemctl stop pollinator
-sudo mv /var/lib/pollinator/recipes "/var/lib/pollinator/recipes.$(date +%Y%m%d-%H%M%S)"
-sudo -u pollinator tar -C /var/lib/pollinator -xzf - < xbloom-recipes.tar.gz
+now=$(date +%Y%m%d-%H%M%S)
+sudo mv /var/lib/pollinator/recipes "/var/lib/pollinator/recipes.$now"
+sudo mv /var/lib/pollinator/brews "/var/lib/pollinator/brews.$now"
+sudo -u pollinator tar -C /var/lib/pollinator -xzf - < xbloom-backup.tar.gz
 sudo systemctl start pollinator
 ```
 
@@ -404,7 +426,9 @@ Not tried on a real machine:
 - a link that drops during a brew;
 - **writing the dials**;
 - how the service holds up over days, and its memory use;
-- giving the machine to the xBloom app and taking it back.
+- giving the machine to the xBloom app and taking it back;
+- recording a brew. How pours are told apart was checked against the weights of
+  one real brew, which were taken down once a second.
 
 These parts have been tested only against a pretend machine, which is written
 from what others found out and from our own recordings. A real one can behave
@@ -415,9 +439,10 @@ differently. Stay at the machine the first time you do any of them.
 - **Anyone on your network can use the page**: guests, children, and any device
   on the Wi-Fi.
 - **After a restart in the middle of a brew**, the program has forgotten which
-  brew it was. It knows only what the machine then says about itself.
-- **A brew that is started at the machine** shows only as the machine's status.
-  The program does not know which recipe it is.
+  brew it was. It knows only what the machine then says about itself. Such a brew
+  can leave two records, each of a part of it.
+- **A brew that is started at the machine** is recorded, but the program does not
+  know which recipe it is. The record has what was on the three dials.
 - **A recipe that someone loaded by hand** may not be noticed. Then the program
   gives the machine to the xBloom app although a recipe is loaded.
 - **The dials can't be read back.** The page shows what the Pi wrote last, which
@@ -435,8 +460,10 @@ One Go program, no database and no frontend build.
 |--------|---------------|
 | `cmd/pollinator` | the program for the Pi |
 | `cmd/demo`, `cmd/probe` | the page with a pretend machine; the tool for looking at the connection |
+| `cmd/import-brew` | makes a record of a brew from logs; it was needed once |
 | `internal/app` | puts the parts together, starts and stops them |
 | `internal/core` | the rules: what may start a brew, what is on the dials |
+| `internal/brewlog`, `internal/recorder` | the records of brews, and what fills them |
 | `internal/link` | holds the one Bluetooth connection, through BlueZ on the Pi |
 | `internal/protocol` | turns recipes and commands into bytes, and back |
 | `internal/recipe`, `internal/library` | the recipe format, and the files with their history |

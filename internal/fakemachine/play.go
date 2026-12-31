@@ -51,6 +51,27 @@ func (m *Machine) placeInBrew(code byte) {
 	m.brewSince, m.brewDose = m.clock.Now().Add(-into), m.dose
 }
 
+// poured is the water that has run when this part of the time for the pours and
+// the pauses between them is over.
+func (m *Machine) poured(part float64) (water float64) {
+	const perSecond = 3
+	length := 0.0
+	for i, p := range m.pours {
+		if length += float64(p.ml) / perSecond; i < len(m.pours)-1 {
+			length += float64(p.pause)
+		}
+	}
+	left := part * length
+	for _, p := range m.pours {
+		if left <= 0 {
+			break
+		}
+		water += min(left*perSecond, float64(p.ml))
+		left -= float64(p.ml)/perSecond + float64(p.pause)
+	}
+	return water
+}
+
 func (m *Machine) play() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -85,7 +106,7 @@ func (m *Machine) play() {
 	var water, coffee float64
 	switch m.state {
 	case pouring:
-		water = float64(m.waterML) * float64(since-grind) / float64(total-grind)
+		water = m.poured(float64(since-grind) / float64(total-grind))
 	case ready:
 		water = float64(m.waterML)
 	}

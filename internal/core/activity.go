@@ -35,7 +35,9 @@ type Activity struct {
 	Kind       Kind
 	RecipeID   string // of a brew
 	RecipeName string
-	Slots      [3]string // the names of the recipes, of a preset write
+	Recipe     *recipe.Recipe // of a brew, as it was sent; not to be changed
+	Revision   string         // of its file then
+	Slots      [3]string      // the names of the recipes, of a preset write
 	Author     string
 	Started    time.Time
 	Ended      time.Time // zero while it is running
@@ -65,6 +67,14 @@ func (s *Service) Activity() (Activity, bool) {
 		return Activity{}, false
 	}
 	return s.activity.Activity, true
+}
+
+// LastCancel returns when a Cancel was last confirmed, or zero. It also stops what
+// somebody started at the machine, which has no activity.
+func (s *Service) LastCancel() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.confirmed
 }
 
 // startActivity fails if the operation has been cancelled: Cancel looks at the

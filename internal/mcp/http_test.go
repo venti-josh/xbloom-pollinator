@@ -196,7 +196,7 @@ func TestRestart(t *testing.T) {
 		synctest.Wait()
 		until, end := context.WithCancel(context.Background())
 		defer end()
-		r.s = newServer(r.svc, r.lib, r.o, Until(until))
+		r.s = newServer(r.svc, r.lib, r.o, r.log, Until(until))
 		if v == legacy {
 			p := a.begin("machine_status", nil)
 			<-p.done

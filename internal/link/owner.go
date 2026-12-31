@@ -140,6 +140,7 @@ type Owner struct {
 	status      Status
 	want        want
 	subscribers map[chan Status]bool // whether the last weights are owed; nil when Run is over
+	listeners   map[chan Heard]*int  // how many each has missed; nil when Run is over
 }
 
 // want is what Release and Acquire asked for last.
@@ -162,6 +163,7 @@ func NewOwner(t Transport, clock Clock) *Owner {
 		stopped:     make(chan struct{}),
 		status:      Status{Since: clock.Now()},
 		subscribers: map[chan Status]bool{},
+		listeners:   map[chan Heard]*int{},
 	}
 }
 
@@ -211,6 +213,59 @@ func (o *Owner) cut(c chan Status) {
 	if _, ok := o.subscribers[c]; ok {
 		delete(o.subscribers, c)
 		close(c)
+	}
+}
+
+// Heard is one thing the machine said, or that the link to it was lost.
+type Heard struct {
+	At    time.Time
+	Event protocol.Event
+	Data  string // of an event of KindOther; see protocol.ShortData
+	Lost  bool   // the link has gone, and Event is empty
+	// Missed is how many came before this one while the listener's channel was
+	// full.
+	Missed int
+}
+
+// Listen returns a channel that gives everything the machine says from now on, as
+// it says it: also each weight, and the states that Status leaves out. It is for a
+// record, and nothing may be decided by it. The owner never waits for a listener:
+// what does not fit into a channel of this size is missed. The returned function
+// ends it, and so does the end of Run; the channel is closed then.
+func (o *Owner) Listen(size int) (<-chan Heard, func()) {
+	c := make(chan Heard, size)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.listeners == nil {
+		close(c)
+		return c, func() {}
+	}
+	o.listeners[c] = new(int)
+	return c, func() {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if _, ok := o.listeners[c]; ok {
+			delete(o.listeners, c)
+			close(c)
+		}
+	}
+}
+
+func (o *Owner) tell(h Heard) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if len(o.listeners) == 0 {
+		return
+	}
+	h.At = o.clock.Now()
+	for c, missed := range o.listeners {
+		h.Missed = *missed
+		select {
+		case c <- h:
+			*missed = 0
+		default:
+			*missed++
+		}
 	}
 }
 

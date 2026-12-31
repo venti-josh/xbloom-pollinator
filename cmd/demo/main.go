@@ -20,11 +20,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/venti-josh/xbloom-pollinator/internal/brewlog"
 	"github.com/venti-josh/xbloom-pollinator/internal/core"
 	"github.com/venti-josh/xbloom-pollinator/internal/fakemachine"
 	"github.com/venti-josh/xbloom-pollinator/internal/library"
 	"github.com/venti-josh/xbloom-pollinator/internal/link"
 	"github.com/venti-josh/xbloom-pollinator/internal/recipe"
+	"github.com/venti-josh/xbloom-pollinator/internal/recorder"
 	"github.com/venti-josh/xbloom-pollinator/internal/web"
 )
 
@@ -85,8 +87,15 @@ func run(port int, state string, brewTime time.Duration, shared string) error {
 	if err != nil {
 		return err
 	}
+	brews := brewlog.Open(filepath.Join(dir, "brews"))
+	if state != "empty" {
+		if err := brewed(brews, lib, clock.Now()); err != nil {
+			return err
+		}
+	}
 	running, end := context.WithCancel(context.Background())
 	ended := make(chan struct{})
+	go recorder.Run(running, svc, owner, brews, clock)
 	go machine.Run(running)
 	go func() { owner.Run(running); close(ended) }()
 	defer func() { svc.Close(); end(); <-ended }()
@@ -99,7 +108,7 @@ func run(port int, state string, brewTime time.Duration, shared string) error {
 	if shared != "" {
 		options = append(options, web.ImportClient(&http.Client{Transport: reply(shared)}))
 	}
-	server := web.Server(web.New(svc, lib, owner, options...))
+	server := web.Server(web.New(svc, lib, owner, brews, options...))
 	server.Addr = fmt.Sprintf("127.0.0.1:%d", port)
 	failed := make(chan error, 1)
 	go func() { failed <- server.ListenAndServe() }()
@@ -248,6 +257,13 @@ func fill(recipes, statePath, state string) error {
 		files[id] = r.YAML()
 	}
 	if state == "damaged" {
+		folder := filepath.Join(filepath.Dir(recipes), "brews")
+		if err := os.MkdirAll(folder, 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(folder, "2026-01-03-081500.json"), []byte("{"), 0o600); err != nil {
+			return err
+		}
 		files["old-notes"] = []byte("name: Old notes\npours: [\n")
 		files["too-strong"] = bytes.Replace(files["morning-v60"], []byte("dose: 15"), []byte("dose: 40"), 1)
 		if err := os.WriteFile(statePath, []byte("{"), 0o600); err != nil {

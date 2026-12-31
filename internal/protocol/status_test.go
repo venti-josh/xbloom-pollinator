@@ -242,3 +242,25 @@ func TestParseNotificationStatusAck(t *testing.T) {
 		}
 	}
 }
+
+func TestShortData(t *testing.T) {
+	notify := func(cmd uint16, payload ...byte) []byte {
+		return Encode(Frame{Type: TypeNotify, Cmd: cmd, Payload: payload})
+	}
+	for name, c := range map[string]struct {
+		frame []byte
+		want  string
+	}{
+		"four bytes":          {notify(0x1FAC, 0xC1, 0x9C, 0x03, 0, 0), "9c030000"},
+		"none":                {notify(0x1FAC, 0xC1), ""},
+		"another marker":      {notify(0x1FAC, 0xC2, 1), "01"},
+		"long":                {notify(0x1FAC, append([]byte{0xC1}, "NOT-A-SERIAL"...)...), ""},
+		"machine information": {notify(cmdMachineInfo, 0xC1, 1, 2), ""},
+		"the same low byte":   {notify(0x1149, 0xC1, 1, 2), ""},
+		"no frame":            {[]byte("nonsense"), ""},
+	} {
+		if got := ShortData(c.frame); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}

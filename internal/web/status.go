@@ -47,6 +47,7 @@ type Status struct {
 	Free    bool   `json:"free"`    // nothing is in the way of offering one
 	Release bool   `json:"release"` // the app can be let in
 	Acquire string `json:"acquire"` // what the button says
+	Record  bool   `json:"record"`  // the brew that runs is being recorded
 	Dial    string `json:"dial"`    // changes when the dials were written
 }
 
@@ -70,6 +71,7 @@ type snapshot struct {
 	// activity begins some seconds after a Brew or PutOnDial if the machine has to
 	// wake.
 	starting, writing, cancelling bool
+	recording                     bool
 }
 
 func (s *server) look() snapshot {
@@ -86,6 +88,7 @@ func (s *server) look() snapshot {
 	x.total = s.water.of(x.activity)
 	s.lastCancel.show(&x)
 	x.since, x.until, x.released = s.svc.Released()
+	_, x.recording = s.log.Running()
 	return x
 }
 
@@ -149,7 +152,7 @@ var stateNames = map[protocol.State]string{
 func (x snapshot) view() Status {
 	x.link.Machine.State = x.link.Doing()
 	m := x.link.Machine
-	v := Status{Link: x.link.Link.String(), Machine: stateNames[m.State], Inferred: x.link.StateInferred}
+	v := Status{Record: x.recording, Link: x.link.Link.String(), Machine: stateNames[m.State], Inferred: x.link.StateInferred}
 	connected := x.link.Link == link.Connected
 	if connected {
 		v.Line = "Connected"

@@ -82,5 +82,6 @@
 <div class="foot"><div><button class="plain add" name="do" value="add" formnovalidate aria-label="Add a pour">+ Pour</button><button class="plain" id="add-bypass" name="do" value="bypass" formnovalidate{{if .Bypass}} hidden{{end}} aria-label="Add bypass water">+ Bypass water</button></div><output id="total" class="tabular">{{.Total}}</output></div>
 </section>
 {{template "notes" .}}</form>
-</main>{{end}}
+{{template "beside" .Beside}}{{if .Beside.All}}<p><a class="button" href="/brews?recipe={{.ID}}">All {{.Beside.All}} brews</a></p>
+{{end}}</main>{{end}}
 {{template "bottom" .}}{{end}}

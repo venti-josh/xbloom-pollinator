@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/venti-josh/xbloom-pollinator/internal/brewlog"
 	"github.com/venti-josh/xbloom-pollinator/internal/core"
 	"github.com/venti-josh/xbloom-pollinator/internal/fakemachine"
 	"github.com/venti-josh/xbloom-pollinator/internal/library"
@@ -44,6 +45,7 @@ type rig struct {
 	state string
 	lib   *library.Library
 	svc   *core.Service
+	log   *brewlog.Store
 	h     http.Handler
 	stop  context.CancelFunc // what Until was given
 }
@@ -84,7 +86,8 @@ func offline(t *testing.T, test func(r *rig), options ...Option) {
 		var until context.Context
 		until, r.stop = context.WithCancel(context.Background())
 		options = append(options, Until(until), func(s *server) { s.now = r.clock.Now })
-		r.h = New(r.svc, r.lib, r.o, options...)
+		r.log = brewlog.Open(filepath.Join(dir, "brews"))
+		r.h = New(r.svc, r.lib, r.o, r.log, options...)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		ended := make(chan struct{})

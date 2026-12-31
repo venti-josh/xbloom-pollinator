@@ -14,6 +14,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/venti-josh/xbloom-pollinator/internal/brewlog"
 	"github.com/venti-josh/xbloom-pollinator/internal/core"
 	"github.com/venti-josh/xbloom-pollinator/internal/fakemachine"
 	"github.com/venti-josh/xbloom-pollinator/internal/library"
@@ -46,6 +47,7 @@ type rig struct {
 	dir   string
 	lib   *library.Library
 	svc   *core.Service
+	log   *brewlog.Store
 	s     *server
 	end   context.CancelFunc // what Until was given
 }
@@ -84,7 +86,8 @@ func offline(t *testing.T, test func(r *rig), options ...Option) {
 		must(t, err)
 		var until context.Context
 		until, r.end = context.WithCancel(context.Background())
-		r.s = newServer(r.svc, r.lib, r.o, append(options, Until(until), func(s *server) { s.now = r.clock.Now })...)
+		r.log = brewlog.Open(filepath.Join(dir, "brews"))
+		r.s = newServer(r.svc, r.lib, r.o, r.log, append(options, Until(until), func(s *server) { s.now = r.clock.Now })...)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		ended := make(chan struct{})

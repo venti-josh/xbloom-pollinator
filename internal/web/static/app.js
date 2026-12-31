@@ -176,6 +176,76 @@ if ($('main.home')) {
   addEventListener('pagehide', () => sessionStorage.setItem('place', scrollY));
 }
 
+// Brews
+
+// A brew that runs grows on its page. When it is over the page comes anew, with
+// what is asked about it then.
+if ($('#live[data-live]')) {
+  const grow = setInterval(async () => {
+    if (document.hidden) return;
+    const next = await part('#live');
+    if (!next) return;
+    if (!('live' in next.dataset)) {
+      clearInterval(grow);
+      location.reload();
+      return;
+    }
+    $('#live').replaceWith(next);
+    readings();
+  }, 5000);
+}
+
+// readings has the chart say what was weighed at the time under the pointer, and
+// otherwise at the end.
+function readings() {
+  const figure = $('.chart');
+  if (!figure) return;
+  const points = JSON.parse(figure.dataset.points), end = Number(figure.dataset.seconds);
+  const plot = $('.plot', figure), cross = $('.cross', figure);
+  const weights = i => [1, 2].map(n => {
+    for (let k = i; k >= 0; k--) if (points[k][n] !== null) return Math.round(points[k][n]) + ' g';
+    return '';
+  });
+  const tell = i => {
+    const seconds = Math.round(points[i][0]);
+    [$('[data-read=water]', figure).textContent, $('[data-read=cup]', figure).textContent] = weights(i);
+    $('[data-read=time]', figure).textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  };
+  const leave = () => {
+    cross.setAttribute('visibility', 'hidden');
+    tell(points.length - 1);
+    $('[data-read=time]', figure).textContent = '';
+  };
+  const point = e => {
+    const box = plot.getBoundingClientRect();
+    const at = Math.min(Math.max((e.clientX - box.left) / box.width, 0), 1) * end;
+    let i = points.findIndex(p => p[0] >= at);
+    if (i < 0) i = points.length - 1;
+    if (i > 0 && at - points[i - 1][0] < points[i][0] - at) i--;
+    const x = points[i][0] / end * 100 + '%';
+    cross.setAttribute('x1', x);
+    cross.setAttribute('x2', x);
+    cross.setAttribute('visibility', 'visible');
+    tell(i);
+  };
+  plot.addEventListener('pointermove', point);
+  plot.addEventListener('pointerdown', point);
+  plot.addEventListener('pointerleave', leave);
+  leave();
+}
+readings();
+
+// Save is there once there is a note to save.
+for (const form of all('[data-note]')) {
+  const note = $('textarea', form), keep = $('.keep', form), was = note.value;
+  let sending = false;
+  const offerNote = () => { keep.hidden = note.value === was; };
+  offerNote();
+  note.addEventListener('input', offerNote);
+  form.addEventListener('submit', () => { sending = true; });
+  addEventListener('beforeunload', e => { if (!sending && note.value !== was) e.preventDefault(); });
+}
+
 // Forms
 
 let latest; // the one whose answer decides where to go

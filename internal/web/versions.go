@@ -126,6 +126,7 @@ type number struct {
 }
 
 type versionView struct {
+	Revision              string
 	Hash, What, Who, When string
 	Numbers               []number
 	Also                  string // what else changed
@@ -159,6 +160,7 @@ func (s *server) history(w http.ResponseWriter, r *http.Request) {
 	}
 	began, late := time.Now(), false
 	known, unread := make([]*recipe.Recipe, len(versions)), make([]bool, len(versions))
+	revisions := make([]string, len(versions))
 	for i, v := range versions {
 		if r.Context().Err() != nil {
 			return
@@ -169,7 +171,7 @@ func (s *server) history(w http.ResponseWriter, r *http.Request) {
 			b.Older = true
 		}
 		if ok && old.ParseError == "" {
-			known[i] = &old.Recipe
+			known[i], revisions[i] = &old.Recipe, old.Revision
 			if b.Deleted && b.Name == id {
 				b.Name = rowOf(old.Recipe).Name
 			}
@@ -188,6 +190,9 @@ func (s *server) history(w http.ResponseWriter, r *http.Request) {
 				before = known[i+1]
 			}
 			view.Numbers, view.Also = numbers(*known[i], before)
+			if !slices.Contains(revisions[:i], revisions[i]) { // it is an address on the page
+				view.Revision = revisions[i]
+			}
 			if i+1 < len(versions) && unread[i+1] {
 				view.Also = "not compared yet"
 			}

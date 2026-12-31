@@ -66,6 +66,7 @@ type Service struct {
 	op         *operation // the one that is running, or nil
 	cancelling int        // calls to Cancel that are running
 	cancels    uint64     // calls to Cancel so far; see token
+	confirmed  time.Time  // when one last was confirmed
 	activity   *activity  // the running one, or the last
 	tokens     map[string]token
 	order      []string // tokens by age, used ones included
@@ -265,18 +266,32 @@ func (t token) matches(r recipe.Recipe) bool {
 
 // recipe returns a recipe the machine can take.
 func (s *Service) recipe(id string) (recipe.Recipe, error) {
+	r, _, err := s.recipeAt(id)
+	return r, err
+}
+
+// recipeAt is recipe with the revision of its file.
+func (s *Service) recipeAt(id string) (r recipe.Recipe, revision string, err error) {
 	e, err := s.lib.Get(id)
+	if err = usable(id, e, err); err != nil {
+		return recipe.Recipe{}, "", err
+	}
+	return e.Recipe, e.Revision, nil
+}
+
+// usable says why a recipe can't be used, if so.
+func usable(id string, e library.Entry, err error) error {
 	switch {
 	case errors.Is(err, library.ErrNotFound), errors.Is(err, library.ErrBadID):
-		return recipe.Recipe{}, ErrNoRecipe.because(err)
+		return ErrNoRecipe.because(err)
 	case err != nil:
-		return recipe.Recipe{}, ErrNoRecipe.saying("That recipe could not be read.").because(err)
+		return ErrNoRecipe.saying("That recipe could not be read.").because(err)
 	case e.ParseError != "":
-		return recipe.Recipe{}, ErrNoRecipe.saying(fmt.Sprintf("The recipe file %q could not be understood. Correct it first.", id))
+		return ErrNoRecipe.saying(fmt.Sprintf("The recipe file %q could not be understood. Correct it first.", id))
 	case len(e.Problems) > 0:
-		return recipe.Recipe{}, ErrNoRecipe.saying(fmt.Sprintf("The recipe %q has to be corrected first. %s", e.Recipe.Name, e.Problems[0].Message))
+		return ErrNoRecipe.saying(fmt.Sprintf("The recipe %q has to be corrected first. %s", e.Recipe.Name, e.Problems[0].Message))
 	}
-	return e.Recipe, nil
+	return nil
 }
 
 // mayStart applies the owner's switch.

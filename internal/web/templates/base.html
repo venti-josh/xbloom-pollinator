@@ -53,6 +53,7 @@ of its own instead. Script fills in what a screen reader is to say. */}}
 <p data-bind="outcome"{{if not .Outcome}} hidden{{end}}>{{.Outcome}}</p>
 <p data-bind="detail"{{if not .Detail}} hidden{{end}}>{{.Detail}}</p>
 <p data-bind="weights" class="tabular weights"{{if not .Weights}} hidden{{end}}>{{.Weights}}</p>
+<p data-show="record"{{if not .Record}} hidden{{end}}><a class="reach" href="/brews/now">See this brew</a></p>
 <p data-bind="note"{{if not .Note}} hidden{{end}}>{{.Note}}</p>
 </div>
 <div class="lost" role="alert" hidden><p class="headline">Can’t reach the Pi</p><p>What the machine is doing isn’t known here. Trying again…</p></div>

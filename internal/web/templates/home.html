@@ -2,7 +2,7 @@
 {{template "status" .}}
 {{template "notice" .}}{{with .Body}}{{with .Problem}}<p class="notice" role="alert">{{.}}</p>
 {{end}}<section id="dial">
-<div class="heading"><h1>Recipes</h1>{{if and .Choosable (not .Unknown)}}<a class="button plain" href="/dials">Dials</a>{{end}}<a class="button" href="/recipes/new">New recipe</a></div>
+<div class="heading">{{template "tabs" "Recipes"}}{{if and .Choosable (not .Unknown)}}<a class="button plain" href="/dials">Dials</a>{{end}}<a class="button" href="/recipes/new">New recipe</a></div>
 {{if .Stale}}<div class="notice"><p>The dials may have changed since the Pi last wrote them.</p>
 {{if .AllKnown}}<form method="post" action="/dial" data-wait="Writing…" data-limit="60" data-show="free"{{if not $.Status.Free}} hidden{{end}}><button>Write all three again</button></form>{{end}}</div>
 {{end}}{{if and .Unknown .Choosable}}<p class="quiet unknown">{{if .Problem}}<a href="/dials">Choose recipes for the dials</a>{{else}}What’s on {{.Unknown}} isn’t known. <a href="/dials">Choose recipes</a>{{end}}</p>
