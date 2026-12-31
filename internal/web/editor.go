@@ -38,6 +38,7 @@ type editor struct {
 	notes    []share.Note
 	Link     string
 	LinkErr  string
+	Beside   besideView // its brews
 }
 
 var (
@@ -366,6 +367,8 @@ func (s *server) showEditor(w http.ResponseWriter, r *http.Request, draft *edito
 	}
 	if e.ID == "" {
 		e.Key = rand.Text()
+	} else {
+		e.Beside = s.beside(e.ID)
 	}
 	if e.Imported != "" {
 		var there bool

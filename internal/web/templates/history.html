@@ -5,7 +5,7 @@
 {{else}}{{if not .Versions}}<p class="quiet">No history yet. It begins with the next change.</p>
 {{end}}{{end}}{{if .Older}}<p class="quiet">Older versions aren’t read yet. Reload the page to go on.</p>
 {{end}}{{if .Versions}}<ul class="rows">
-{{range .Versions}}<li><div class="what"><span class="name">{{.When}}</span>
+{{range .Versions}}<li{{with .Revision}} id="v{{.}}"{{end}}><div class="what"><span class="name">{{.When}}</span>
 {{if .Numbers}}<span class="tabular">{{range $i, $n := .Numbers}}{{if $i}}, {{end}}{{if .Changed}}<b>{{.Text}}</b>{{else}}<span class="whole">{{.Text}}</span>{{end}}{{end}}</span>
 {{end}}<span class="quiet">{{.What}}{{with .Who}} by {{.}}{{end}}{{with .Also}}: {{.}}{{end}}</span></div>
 {{if .Current}}<span class="quiet">Now</span>

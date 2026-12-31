@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/venti-josh/xbloom-pollinator/internal/brewlog"
 	"github.com/venti-josh/xbloom-pollinator/internal/core"
 	"github.com/venti-josh/xbloom-pollinator/internal/library"
 	"github.com/venti-josh/xbloom-pollinator/internal/link"
@@ -74,6 +75,7 @@ type server struct {
 	svc    *core.Service
 	lib    *library.Library
 	owner  *link.Owner
+	log    *brewlog.Store
 	now    func() time.Time
 	hosts  []string
 	until  context.Context
@@ -114,8 +116,8 @@ func Until(ctx context.Context) Option { return func(s *server) { s.until = ctx 
 func ImportClient(c *http.Client) Option { return func(s *server) { s.client = c } }
 
 // New returns the page and its JSON, already behind Guard.
-func New(svc *core.Service, lib *library.Library, owner *link.Owner, options ...Option) http.Handler {
-	s := &server{svc: svc, lib: lib, owner: owner, now: time.Now, until: context.Background(), streams: make(chan struct{}, maxStreams), historyTime: historyTime}
+func New(svc *core.Service, lib *library.Library, owner *link.Owner, log *brewlog.Store, options ...Option) http.Handler {
+	s := &server{svc: svc, lib: lib, owner: owner, log: log, now: time.Now, until: context.Background(), streams: make(chan struct{}, maxStreams), historyTime: historyTime}
 	for _, o := range options {
 		o(s)
 	}
@@ -140,6 +142,11 @@ func New(svc *core.Service, lib *library.Library, owner *link.Owner, options ...
 		"POST /release":              s.release,
 		"POST /acquire":              s.acquire,
 		"POST /settings":             s.settings,
+		"GET /brews":                 s.listBrews,
+		"GET /brews/now":             s.brewNow,
+		"GET /brews/{id}":            s.showBrew,
+		"POST /brews/{id}/verdict":   s.verdict,
+		"POST /brews/{id}/delete":    s.deleteBrew,
 		"GET /events":                s.events,
 
 		"GET /api/status":               s.apiStatus,
