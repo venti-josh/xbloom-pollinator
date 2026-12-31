@@ -146,7 +146,7 @@ func TestParseNotificationOther(t *testing.T) {
 			t.Errorf("%s = %+v, %v", name, e, ok)
 		}
 	}
-	for _, cmd := range []uint16{0x1FA4, 0x1F56, 0x1FA8, 0x1F44, 0x1F42, 0x9E46, 0x9E47, 0x2CF7} {
+	for _, cmd := range []uint16{0x1FA4, 0x1F56, 0x1FA8, 0x1F44, 0x1F42, 0x9E46, 0x9E47, 0x2CF6} {
 		if e, ok := ParseNotification(notify(cmd, 0xC1)); !ok || e != (Event{Kind: KindAck, Cmd: cmd}) {
 			t.Errorf("ack %#04x = %+v, %v", cmd, e, ok)
 		}

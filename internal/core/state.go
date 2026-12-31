@@ -47,9 +47,9 @@ type state struct {
 type dialState struct {
 	Slots [3]*savedSlot `json:"slots"` // nil is unknown
 	Stale bool          `json:"stale"`
-	// AutoAfter says that this service took the machine out of Auto mode and
-	// has not brought it back.
-	AutoAfter bool `json:"autoAfter"`
+	// AutoAfter is in the files of versions that switched the mode to write the
+	// dials. It is read, because an unknown field is an error, and not used.
+	AutoAfter bool `json:"autoAfter,omitempty"`
 }
 
 type savedSlot struct {

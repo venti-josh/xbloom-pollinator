@@ -383,7 +383,7 @@ func TestReleaseWithARecipeOnTheMachine(t *testing.T) {
 
 // No sentence speaks of one dial where all three are meant.
 func TestTheMachineHasThreeDials(t *testing.T) {
-	for _, err := range []error{ErrPresetsNotSaved, ErrModeNotRestored, ErrStateLost, errDialUntouched, errStillLoading, errByHand,
+	for _, err := range []error{ErrPresetsNotSaved, ErrStateLost, errDialUntouched, errStillLoading, errByHand,
 		dialCancelled(ErrCancelled), atRest(link.Status{Link: link.Connected, Machine: protocol.Event{State: protocol.SavingPresets}})} {
 		if s := err.Error(); strings.Contains(s, "the dial ") || strings.Contains(s, "the dial.") || !strings.Contains(s, "dials") {
 			t.Errorf("%q", s)

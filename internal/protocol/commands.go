@@ -20,7 +20,6 @@ const (
 	cmdStart         uint16 = 0x9E46
 	cmdCancel        uint16 = 0x9E47
 	cmdPreset        uint16 = 0x2CF6
-	cmdMode          uint16 = 0x2CF7
 )
 
 // command builds a command whose payload is 01 and then data.
@@ -53,13 +52,4 @@ func Start() []byte {
 // Cancel aborts a committed or running brew.
 func Cancel() []byte {
 	return command(TypeCommand, cmdCancel)
-}
-
-// SetMode switches the machine to Auto mode, where the dial brews the presets,
-// or to Pro mode, where presets can be written.
-func SetMode(auto bool) []byte {
-	if auto {
-		return command(TypeDial, cmdMode, 0x91, 0x32, 0x78, 0x56)
-	}
-	return command(TypeDial, cmdMode, 0, 0, 0, 0)
 }

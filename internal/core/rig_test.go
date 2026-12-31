@@ -25,7 +25,6 @@ const (
 	cmdStart  = 0x9E46
 	cmdCancel = 0x9E47
 	cmdPreset = 0x2CF6
-	cmdMode   = 0x2CF7
 	cmdState  = 0x1F57
 )
 

@@ -126,14 +126,11 @@ func TestPutOnDialWakesTheMachine(t *testing.T) {
 	leftAlone(t, func(r *rig, _ func()) {
 		before := len(r.m.Frames())
 		r.put("one", "two", "three").want(nil)
-		if got, want := r.codes(before), []uint16{cmdSession, cmdQuery, cmdSession, cmdMode, cmdPreset, cmdPreset, cmdPreset, cmdMode}; !slices.Equal(got, want) {
+		if got, want := r.codes(before), []uint16{cmdSession, cmdQuery, cmdPreset, cmdPreset, cmdPreset}; !slices.Equal(got, want) {
 			t.Fatalf("sent %#04x, want %#04x", got, want)
 		}
 		r.wantPresets("one", "two", "three")
 		r.wantDial(false, "one", "two", "three")
-		if !r.m.Auto() {
-			t.Fatal("left in Pro mode")
-		}
 	})
 }
 
@@ -557,22 +554,22 @@ func TestARestDuringAWrite(t *testing.T) {
 			r.wantLoaded(false)
 			r.wantSent(0, 0, 0)
 		})
-		for _, at := range []time.Duration{100 * time.Millisecond, 900 * time.Millisecond, 1400 * time.Millisecond} {
-			connected(t, func(r *rig) {
-				r.set(stays)
-				c := r.put("one", "two", "three")
-				r.clock.Advance(at)
-				lieDown(r.m)
-				err := c.wait()
-				if n := count(r.codes(0), cmdPreset); n != 0 {
-					t.Fatalf("%d presets sent", n)
-				}
-				if err == nil || strings.Contains(err.Error(), "Someone") {
-					t.Fatalf("err = %v", err)
-				}
-				r.wantDial(false, "", "", "")
-			})
-		}
+		connected(t, func(r *rig) {
+			r.set(stays)
+			held, release := r.holdWrite(1)
+			c := r.put("one", "two", "three")
+			r.until(held, time.Minute)
+			lieDown(r.m)
+			release()
+			err := c.wait()
+			if n := count(r.codes(0), cmdPreset); n != 0 {
+				t.Fatalf("%d presets sent", n)
+			}
+			if err == nil || strings.Contains(err.Error(), "Someone") {
+				t.Fatalf("err = %v", err)
+			}
+			r.wantDial(false, "", "", "")
+		})
 	}
 }
 

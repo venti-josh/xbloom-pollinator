@@ -59,8 +59,6 @@ var (
 	// ErrPresetsNotSaved is a preset write that began and was not confirmed.
 	// The dial is stale.
 	ErrPresetsNotSaved = &Error{Code: "presets_not_saved", Message: "The machine did not confirm the recipes on the dials. If it shows RETRY, try turning it off and on. Then write all three again."}
-	// ErrModeNotRestored comes after presets that were saved.
-	ErrModeNotRestored = &Error{Code: "mode_not_restored", Message: "The recipes are on the dials, but the machine did not go back to Auto mode. Press its middle dial three times."}
 	ErrBadSettings     = &Error{Code: "bad_settings", Message: "The release time must be from 0 to 168 hours."}
 	// ErrNotSaved is a state file that could not be written. What was asked for
 	// was not done, unless the text says so, but a restart may find it in the

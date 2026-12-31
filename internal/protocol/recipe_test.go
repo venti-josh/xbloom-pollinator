@@ -250,8 +250,7 @@ func TestStatedRatioIsNotSent(t *testing.T) {
 }
 
 func TestBrewCommands(t *testing.T) {
-	for name, got := range map[string][]byte{"commit": Commit(), "start": Start(), "cancel": Cancel(),
-		"mode pro": SetMode(false), "mode auto": SetMode(true)} {
+	for name, got := range map[string][]byte{"commit": Commit(), "start": Start(), "cancel": Cancel()} {
 		if h := hex.EncodeToString(got); h != golden(t, name) {
 			t.Errorf("%s = %s, want %s", name, h, golden(t, name))
 		}

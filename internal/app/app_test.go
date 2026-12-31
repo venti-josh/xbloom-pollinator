@@ -616,9 +616,6 @@ func TestStopsOnlyAfterTheDialsAreWritten(t *testing.T) {
 	if n := r.sent(preset); n != 3 {
 		t.Errorf("%d presets were sent", n)
 	}
-	if !r.machine.Auto() {
-		t.Error("the machine was left in Pro mode")
-	}
 }
 
 func TestStopsWithALoadedMachineThatNoLongerAnswers(t *testing.T) {

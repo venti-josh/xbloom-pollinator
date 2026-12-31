@@ -298,17 +298,8 @@ func TestDials(t *testing.T) {
 			t.Errorf("%d presets, %d brews", presets, r.m.Starts())
 		}
 
+		r.m.DropAfter(2)
 		p := a.begin("set_dial_presets", args{"a": "three"})
-		for before := presets; before == presets && p.running(); {
-			r.clock.Advance(10 * time.Millisecond)
-			before = 0
-			for _, c := range r.codes(0) {
-				if c == cmdPreset {
-					before++
-				}
-			}
-		}
-		r.m.DropLink()
 		r.wantIn(p.fails("")[0], "write all three again")
 		if got := states(); got[0] != "A stale one edited" {
 			t.Errorf("dials = %q", got)

@@ -31,9 +31,9 @@ const (
 	startWait  = 10 * time.Second // the same after start
 	cancelWait = 5 * time.Second
 	settleWait = 200 * time.Millisecond // for an Armed right behind a rest
-	modeWait   = 5 * time.Second
-	saveWait   = 10 * time.Second // for the presets to be stored
-	loadWait   = 3 * time.Second  // for a Loading that follows a session start to end
+	presetWait = 5 * time.Second        // for one preset to be acknowledged, which took 0.5 s
+	saveWait   = 10 * time.Second       // for the presets to be stored, which took 4.5 s
+	loadWait   = 3 * time.Second        // for a Loading that follows a session start to end
 )
 
 // ownerAuthor is the one author who is not an agent.

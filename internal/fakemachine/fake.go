@@ -12,7 +12,8 @@
 //   - start in any state but 0x1E or brewing, and commit in any state but
 //     Armed, do nothing;
 //   - cancel in a state with nothing to cancel is acknowledged and no more;
-//   - a machine stuck saving presets stays so, whatever the mode or
+//   - a machine shows that it is saving from the first preset on, where the real
+//     one was seen to do so after the third, and stays stuck there, whatever the
 //     connection, until it is given a new set beginning with slot A;
 //   - a sleeping machine answers nothing but a session start, and a resting one
 //     nothing but that, the handshake and cancel.
@@ -47,14 +48,13 @@ const (
 	startBrew     = 0x9E46
 	cancelBrew    = 0x9E47
 	preset        = 0x2CF6
-	mode          = 0x2CF7
 
 	machineState  = 0x1F57
 	machineInfo   = 0x9E49
 	waterWeight   = 0x9E4B
 	cupWeight     = 0x5015
 	invalidRecipe = 8204
-	presetsStored = 0x2CF8 // only the low byte is documented
+	presetsStored = 0x2CF8
 	awake         = 0x1F4B // also seen after a connection, from a machine that may have been awake
 	asleep        = 0x1F49
 )
@@ -208,13 +208,6 @@ func (m *Machine) StartInAuto() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.auto, m.state = true, autoIdle
-}
-
-// Auto reports whether the machine is in Auto mode.
-func (m *Machine) Auto() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.auto
 }
 
 // PowerOff drops the link and forgets what was going on, except the presets and
@@ -551,15 +544,13 @@ func information() []byte {
 var (
 	one         = []byte{1}
 	openSession = []byte{1, 0xB9, 0, 0, 0, 1, 0, 0, 0}
-	toPro       = []byte{1, 0, 0, 0, 0}
-	toAuto      = []byte{1, 0x91, 0x32, 0x78, 0x56}
 )
 
 // handle acts on a frame, and returns what is wrong with it if the documented
 // protocol has no such frame.
 func (m *Machine) handle(f protocol.Frame, raw []byte) error {
 	want := protocol.TypeCommand
-	if f.Cmd == preset || f.Cmd == mode {
+	if f.Cmd == preset {
 		want = protocol.TypeDial
 	}
 	if f.Type != want {
@@ -676,20 +667,6 @@ func (m *Machine) handle(f protocol.Frame, raw []byte) error {
 			m.setState(m.idle())
 		}
 
-	case mode:
-		if !bytes.Equal(p, toPro) && !bytes.Equal(p, toAuto) {
-			return badPayload
-		}
-		m.auto = bytes.Equal(p, toAuto)
-		m.ack(f.Cmd)
-		if m.state == confirm || m.brewing() {
-			break
-		}
-		if m.state != saving {
-			m.state = m.idle()
-		}
-		m.reportState()
-
 	case preset:
 		// Scale on for an Omni dripper or another cup, or off for an Omni one.
 		if len(p) < 3 || p[0] != 1 || p[1] > 2 || p[2] != 0x12 && p[2] != 0x15 && p[2] != 0x02 {
@@ -746,10 +723,6 @@ func (m *Machine) commit() {
 }
 
 func (m *Machine) preset(slot int, raw []byte) {
-	if m.auto {
-		m.setState(autoIdle)
-		return
-	}
 	m.send(preset, 0xC2)
 	if m.state == confirm || m.brewing() {
 		return
@@ -767,7 +740,7 @@ func (m *Machine) preset(slot int, raw []byte) {
 		}
 	}
 	m.presets, m.incoming = m.incoming, [3][]byte{}
-	m.send(presetsStored, 0xC1)
+	m.send(presetsStored, 0xC2)
 	m.setState(saved)
 	m.setState(m.idle())
 }

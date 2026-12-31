@@ -117,9 +117,10 @@ func (s *Service) PutOnDial(ctx context.Context, ids [3]string, author string) e
 	if err != nil {
 		return err
 	}
-	w := &presetWrite{s: s, o: o, link: st, before: before, auto: st.Machine.State == protocol.AutoSelector || before.AutoAfter}
-	// Kept on disk until the mode is back, for a write that cannot do it.
-	if err := s.change(func(st *state) { st.Dial.AutoAfter = w.auto }); err != nil {
+	w := &presetWrite{s: s, o: o, link: st}
+	// On disk before the first preset is on its way, so that a power cut from
+	// here on is found at the next start.
+	if err := s.change(func(st *state) { st.Dial.Stale = true }); err != nil {
 		return err
 	}
 	a := Activity{Kind: KindDial, Author: author}
@@ -132,7 +133,7 @@ func (s *Service) PutOnDial(ctx context.Context, ids [3]string, author string) e
 	}
 	if err != nil { // nothing was sent
 		w.yield()
-		s.change(func(st *state) { st.Dial.AutoAfter = before.AutoAfter }) // Problem tells about an error
+		s.change(func(st *state) { st.Dial.Stale = before.Stale }) // Problem tells about an error
 		if linkGone(err) {
 			return errDialUntouched.because(err)
 		}
@@ -178,14 +179,11 @@ type presetWrite struct {
 	s        *Service
 	o        *operation
 	link     link.Status // when it began
-	before   dialState
 	activity *activity
-	auto     bool // the mode to go back to
 }
 
-// claim is called right before frames are sent, and after every write to the
-// memory card, which can take seconds: someone may have used the machine
-// meanwhile. The machine must be in the given state, on the same link. If it
+// claim is called right before frames are sent, after the write to the memory
+// card, which can take seconds: someone may have used the machine meanwhile. The machine must be in the given state, on the same link. If it
 // shows Loading, claim waits for that to end first. From here to yield Cancel is
 // refused.
 func (w *presetWrite) claim(want protocol.State) error {
@@ -229,13 +227,8 @@ func (w *presetWrite) awaitLoaded() {
 	if !loading(w.s.owner.Status()) {
 		return
 	}
-	w.yield()
 	limit := w.s.clock.NewTimer(loadWait)
 	defer limit.Stop()
-	cancelled := w.o.ctx.Done()
-	if w.o.ctx.Err() != nil {
-		cancelled = nil // restore still has to wait
-	}
 	updates, unsubscribe := w.s.owner.Subscribe()
 	defer unsubscribe()
 	for {
@@ -246,7 +239,7 @@ func (w *presetWrite) awaitLoaded() {
 			}
 		case <-limit.C():
 			return
-		case <-cancelled:
+		case <-w.o.ctx.Done():
 			return
 		}
 	}
@@ -260,27 +253,19 @@ var errByHand = ErrNotReady.saying("Someone used the machine just now, so the re
 
 // run follows docs/protocol.md, "Dial presets".
 func (w *presetWrite) run(frames [][]byte, recipes [3]recipe.Recipe) error {
-	if err := w.toPro(); err != nil {
-		return w.fail(err, false)
-	}
-	// On disk before the first preset is on its way, so that a power cut from
-	// here on is found at the next start.
+	err := w.presets(frames)
 	w.yield()
-	err := w.s.change(func(st *state) { st.Dial.Stale = true })
-	if err == nil {
-		err = w.claim(protocol.Idle)
-	}
 	if err != nil {
-		return w.fail(err, false)
+		known, outcome := ErrPresetsNotSaved, Unknown
+		if linkGone(err) {
+			known, outcome = known.saying("Lost the link to the machine while writing the dials. If it shows RETRY, try turning it off and on. Then write all three again."), LinkLost
+		}
+		w.s.finish(w.activity, outcome, known.Message)
+		return known.because(err)
 	}
-	if err := w.presets(frames); err != nil {
-		return w.fail(err, true)
-	}
-	restored := w.restore()
-	w.yield()
 	now := w.s.clock.Now()
 	err = w.s.change(func(st *state) {
-		st.Dial = dialState{AutoAfter: w.auto && !restored}
+		st.Dial = dialState{}
 		for i, r := range recipes {
 			st.Dial.Slots[i] = &savedSlot{Recipe: r, WrittenAt: now.UTC()}
 		}
@@ -290,133 +275,51 @@ func (w *presetWrite) run(frames [][]byte, recipes [3]recipe.Recipe) error {
 		w.s.finish(w.activity, Unknown, unsaved.Message)
 		return unsaved
 	}
-	if !restored {
-		w.s.finish(w.activity, Done, ErrModeNotRestored.Message)
-		return ErrModeNotRestored
-	}
 	w.s.finish(w.activity, Done, "")
 	return nil
 }
 
-var modeCode = commandCode(protocol.SetMode(false))
+const presetCode = 0x2CF6
 
-// toPro brings the machine to Pro mode, and gives it a moment there.
-func (w *presetWrite) toPro() error {
-	wasIdle := w.link.Machine.State == protocol.Idle
-	err := w.send([]protocol.Step{
-		{Frame: protocol.SessionStart(), Wait: 500 * time.Millisecond},
-		{Frame: protocol.SetMode(false)},
-	}, func(e protocol.Event) bool {
-		// One that was idle already may have no new state to report.
-		return e.Kind == protocol.KindState && e.State == protocol.Idle ||
-			wasIdle && e.Kind == protocol.KindAck && e.Cmd == modeCode
-	}, modeWait)
-	if err != nil {
-		return err
-	}
-	settle := w.s.clock.NewTimer(protocol.PresetSettle)
-	defer settle.Stop()
-	<-settle.C()
-	return w.claim(protocol.Idle)
-}
-
-var errRejected = errors.New("core: the machine is in Auto mode and rejected the presets")
-
-// presets writes the three, and returns nil if the machine reported them saved
-// and then rested. The two reports can arrive swapped.
+// presets writes the three as the xBloom app does: from the mode the machine is
+// in, each one after the machine has acknowledged the one before. It returns nil
+// if the machine reported them saved and then rested. The two reports can arrive
+// swapped.
 func (w *presetWrite) presets(frames [][]byte) error {
-	var steps []protocol.Step
-	for _, f := range frames {
-		steps = append(steps, protocol.Step{Frame: f, Wait: protocol.PresetGap})
-	}
-	steps[len(steps)-1].Wait = 0
-	var saving, saved, rested, rejected bool
-	err := w.send(steps, func(e protocol.Event) bool {
-		if e.Kind != protocol.KindState {
-			return false
+	last := len(frames) - 1
+	for _, f := range frames[:last] {
+		err := w.send(f, func(e protocol.Event) bool { return e.Kind == protocol.KindAck && e.Cmd == presetCode }, presetWait)
+		if err != nil {
+			return err
 		}
-		switch e.State {
-		case protocol.SavingPresets:
-			saving = true
-		case protocol.PresetsSaved:
+	}
+	var acked, saved, rested bool
+	return w.send(frames[last], func(e protocol.Event) bool {
+		switch {
+		case e.Kind == protocol.KindAck && e.Cmd == presetCode:
+			acked = true
+		case e.Kind == protocol.KindState && e.State == protocol.PresetsSaved:
 			saved = true
-		case protocol.Idle:
-			rested = saving || saved
-		case protocol.AutoSelector:
-			rejected = true
+		case e.Kind == protocol.KindState && atEase(e.State):
+			rested = acked || saved
 		}
-		return saved && rested || rejected
+		return saved && rested
 	}, saveWait)
-	switch {
-	case rejected:
-		return errRejected
-	case errors.Is(err, link.ErrTimeout) && saved && w.s.owner.Status().Machine.State == protocol.Idle:
-		return nil
-	}
-	return err
 }
 
-// restore puts the mode back, and reports whether that is known to have worked.
-// It sends nothing to a machine that someone has begun to use, and waits for one
-// that shows Loading.
-func (w *presetWrite) restore() bool {
-	if !w.auto {
-		return true
-	}
-	w.awaitLoaded()
-	switch w.s.owner.Status().Machine.State {
-	case protocol.Idle, protocol.AutoSelector, protocol.SavingPresets, protocol.PresetsSaved:
-	default:
-		return false
-	}
-	return nil == w.send(oneStep(protocol.SetMode(true)), func(e protocol.Event) bool {
-		return e.Kind == protocol.KindState && e.State == protocol.AutoSelector ||
-			e.Kind == protocol.KindAck && e.Cmd == modeCode
-	}, modeWait)
-}
+func atEase(s protocol.State) bool { return s == protocol.Idle || s == protocol.AutoSelector }
 
 // send never depends on the caller. A connection that has replaced the one the
-// write began on gets nothing.
-func (w *presetWrite) send(steps []protocol.Step, wait func(protocol.Event) bool, timeout time.Duration) error {
+// write began on gets nothing, nor does a machine that someone has begun to use.
+func (w *presetWrite) send(frame []byte, wait func(protocol.Event) bool, timeout time.Duration) error {
 	if !w.s.sameLink(w.link) {
 		return link.ErrLinkLost
 	}
-	_, err := w.s.owner.Send(context.Background(), steps, wait, timeout)
-	return err
-}
-
-// fail ends a write that did not succeed. begun says that presets may have
-// reached the machine, so that the dial stays stale. Otherwise the record is as
-// before.
-func (w *presetWrite) fail(err error, begun bool) error {
-	outcome := Unknown
-	var known *Error
-	switch {
-	case linkGone(err) && begun:
-		known, outcome = ErrPresetsNotSaved.saying("Lost the link to the machine while writing the dials. If it shows RETRY, try turning it off and on. Then write all three again."), LinkLost
-	case linkGone(err):
-		known, outcome = errDialUntouched, LinkLost
-	case begun:
-		known = ErrPresetsNotSaved
-	case !errors.As(err, &known):
-		known, outcome = ErrNotAcknowledged.saying("The machine did not go to Pro mode. The recipes on the dials were not changed."), Refused
-	case errors.Is(err, ErrCancelled):
-		outcome = Cancelled
+	switch s := w.s.owner.Status().Machine.State; {
+	case atEase(s), s == protocol.SavingPresets, s == protocol.Loading:
 	default:
-		outcome = Refused
+		return errByHand
 	}
-	known = known.because(err)
-	restored := w.restore()
-	w.yield()
-	// If this cannot be saved, the next change is written in any case. Problem
-	// tells about the card.
-	w.s.change(func(st *state) {
-		st.Dial.AutoAfter = w.auto && !restored
-		st.Dial.Stale = begun || w.before.Stale
-	})
-	if !restored {
-		known = known.saying(sentences(known.Message, "The machine may also have been left in Pro mode: press its middle dial three times for Auto."))
-	}
-	w.s.finish(w.activity, outcome, known.Message)
-	return known
+	_, err := w.s.owner.Send(context.Background(), oneStep(frame), wait, timeout)
+	return err
 }

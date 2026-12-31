@@ -48,10 +48,22 @@ func (r *rig) wantDial(stale bool, ids ...string) Dial {
 	return d
 }
 
+// slowDials has every preset take as long as on the real machine.
+func (r *rig) slowDials() {
+	r.tr.write = func(b []byte) {
+		if commandCode(b) == cmdPreset {
+			<-r.clock.NewTimer(500 * time.Millisecond).C()
+		}
+	}
+}
+
 func TestPutOnDial(t *testing.T) {
 	ownLibrary(t, func(r *rig) {
 		r.wantDial(false, "", "", "")
+		r.slowDials()
+		before := len(r.m.Frames())
 		c := r.put("one", "two", "three")
+		r.clock.Advance(100 * time.Millisecond)
 		if a := r.wantOutcome(Running); a.Kind != KindDial || a.Slots != [3]string{"one", "two", "three"} {
 			t.Fatalf("activity = %+v", a)
 		}
@@ -64,21 +76,9 @@ func TestPutOnDial(t *testing.T) {
 				t.Fatalf("slot = %+v", s)
 			}
 		}
-		if !r.m.Auto() {
-			t.Fatal("left in Pro mode")
-		}
-		if n := count(r.codes(0), cmdPreset); n != 3 {
-			t.Fatalf("%d presets sent", n)
-		}
-		// The documented gaps.
-		var at []time.Time
-		for _, f := range r.m.Frames() {
-			if d, _ := protocol.Decode(f.Frame); d.Cmd == cmdPreset || d.Cmd == cmdMode {
-				at = append(at, f.At)
-			}
-		}
-		if at[1].Sub(at[0]) < protocol.PresetSettle || at[2].Sub(at[1]) < protocol.PresetGap || at[3].Sub(at[2]) < protocol.PresetGap {
-			t.Fatalf("frames at %v", at)
+		// As the xBloom app does: the three presets and nothing else.
+		if sent, want := r.codes(before), []uint16{cmdPreset, cmdPreset, cmdPreset}; !slices.Equal(sent, want) {
+			t.Fatalf("sent %#04x, want %#04x", sent, want)
 		}
 		r.wantSent(0, 0, 0)
 
@@ -115,9 +115,7 @@ func TestPutOnDialInProMode(t *testing.T) {
 		r.boot()
 		r.connect()
 		r.put("one", "two", "three").want(nil)
-		if r.m.Auto() {
-			t.Fatal("left in Auto mode")
-		}
+		r.wantState(protocol.Idle)
 		r.wantDial(false, "one", "two", "three")
 	})
 }
@@ -158,6 +156,7 @@ func TestPutOnDialOnlyAtRest(t *testing.T) {
 
 func TestBrewAndDialExcludeEachOther(t *testing.T) {
 	connected(t, func(r *rig) {
+		r.slowDials()
 		c := r.put("one", "two", "three")
 		for i := 0; c.running(); i++ {
 			r.brew("one").want(ErrBusy)
@@ -182,29 +181,17 @@ func TestBrewAndDialExcludeEachOther(t *testing.T) {
 
 // The link drops as the nth frame of a preset write arrives.
 func TestPresetWriteFailureMarksStale(t *testing.T) {
-	for n := 1; n <= 6; n++ {
+	for n := 1; n <= 3; n++ {
 		t.Run(fmt.Sprint("frame ", n), func(t *testing.T) {
 			connected(t, func(r *rig) {
 				r.put("one", "two", "three").want(nil)
 				before := len(r.m.Frames())
 				r.m.DropAfter(n)
-				err := r.put("four", "", "").wait()
-				switch {
-				case n <= 2: // before any preset
-					wantErr(t, err, ErrLinkLost)
-					r.wantOutcome(LinkLost)
-					r.wantDial(false, "one", "two", "three")
-				case n <= 5:
-					wantErr(t, err, ErrPresetsNotSaved)
-					r.wantOutcome(LinkLost)
-					r.wantDial(true, "one", "two", "three")
-					r.boot()
-					r.wantDial(true, "one", "two", "three")
-				default: // saved, and only the mode is wrong
-					wantErr(t, err, ErrModeNotRestored)
-					r.wantOutcome(Done)
-					r.wantDial(false, "four", "two", "three")
-				}
+				r.put("four", "", "").want(ErrPresetsNotSaved)
+				r.wantOutcome(LinkLost)
+				r.wantDial(true, "one", "two", "three")
+				r.boot()
+				r.wantDial(true, "one", "two", "three")
 				r.clock.Advance(3 * time.Minute)
 				for _, cmd := range r.codes(before + n) {
 					if cmd != 0x1FA4 && cmd != 0x1F56 {
@@ -223,8 +210,23 @@ func TestPresetsNotConfirmed(t *testing.T) {
 			r.connect()
 			r.put("one", "two", "three").want(ErrPresetsNotSaved)
 			r.wantDial(true, "", "", "")
-			if !r.m.Auto() {
-				t.Fatal("the mode was not restored")
+		})
+	})
+	// The app never sends a preset before the last one is acknowledged, and
+	// nobody knows what the machine makes of it.
+	t.Run("no acknowledgement", func(t *testing.T) {
+		service(t, func(r *rig) {
+			r.filter(func(b []byte) [][]byte {
+				if commandCode(b) == cmdPreset {
+					return nil
+				}
+				return [][]byte{b}
+			})
+			r.connect()
+			r.put("one", "two", "three").want(ErrPresetsNotSaved)
+			r.wantDial(true, "", "", "")
+			if n := count(r.codes(0), cmdPreset); n != 1 {
+				t.Fatalf("%d presets sent", n)
 			}
 		})
 	})
@@ -248,42 +250,36 @@ func TestPresetsNotConfirmed(t *testing.T) {
 			}
 			r.put("one", "two", "three").want(ErrPresetsNotSaved)
 			r.wantDial(true, "", "", "")
-			if !r.m.Auto() || count(r.codes(0), cmdPreset) != 1 {
-				t.Fatalf("auto %v, sent %#04x", r.m.Auto(), r.codes(0))
+			if count(r.codes(0), cmdPreset) != 1 {
+				t.Fatalf("sent %#04x", r.codes(0))
 			}
 			// The machine hangs, so the next write is refused until it is reset.
 			r.put("one", "two", "three").want(ErrNotReady)
 		})
 	})
-	t.Run("someone switches to Auto", func(t *testing.T) {
+	t.Run("someone brews in between", func(t *testing.T) {
 		connected(t, func(r *rig) {
+			r.slowDials()
 			c := r.put("one", "two", "three")
-			r.clock.Advance(1200 * time.Millisecond)
-			r.m.StartInAuto()
+			r.clock.Advance(600 * time.Millisecond)
+			r.setState(0x22)
 			c.want(ErrPresetsNotSaved)
 			r.wantDial(true, "", "", "")
+			// The second was on its way already.
+			if n := count(r.codes(0), cmdPreset); n > 2 {
+				t.Fatalf("%d presets sent", n)
+			}
 		})
 	})
 }
 
-// A mode that could not be put back is put back by the next write.
-func TestTheModeIsRememberedAcrossARestart(t *testing.T) {
-	connected(t, func(r *rig) {
-		r.m.DropAfter(3)
-		r.put("one", "two", "three").want(ErrPresetsNotSaved)
-		r.boot()
-		r.m.PowerOff()
-		r.m.PowerOn()
-		r.clock.Advance(time.Minute)
-		if r.m.Auto() || r.o.Status().Machine.State != protocol.Idle {
-			t.Fatal("expected a machine resting in Pro mode")
+// The state file of a version that switched the mode still reads.
+func TestStateFileWithAutoAfter(t *testing.T) {
+	for _, value := range []string{"true", "false"} {
+		if _, err := parseState([]byte(`{"version":1,"settings":{},"dial":{"slots":[null,null,null],"stale":false,"autoAfter":` + value + `}}`)); err != nil {
+			t.Error(err)
 		}
-		r.put("one", "two", "three").want(nil)
-		if !r.m.Auto() {
-			t.Fatal("left in Pro mode")
-		}
-		r.wantDial(false, "one", "two", "three")
-	})
+	}
 }
 
 // The power goes at any moment of a write: what is on the card then is read by
@@ -318,8 +314,9 @@ func TestPowerCutDuringPresetWrite(t *testing.T) {
 }
 
 func TestTheDialIsWrittenThoughTheCallerWent(t *testing.T) {
-	for at := time.Duration(0); at < 4*time.Second; at += 200 * time.Millisecond {
+	for at := 100 * time.Millisecond; at < 2*time.Second; at += 200 * time.Millisecond {
 		connected(t, func(r *rig) {
+			r.slowDials()
 			ctx, cancel := context.WithCancel(context.Background())
 			c := r.begin(func() error { return r.s.PutOnDial(ctx, [3]string{"one", "two", "three"}, "owner") })
 			r.clock.Advance(at)
@@ -328,6 +325,7 @@ func TestTheDialIsWrittenThoughTheCallerWent(t *testing.T) {
 			r.wantDial(false, "one", "two", "three")
 		})
 		connected(t, func(r *rig) { // nor does a shutdown leave half a set
+			r.slowDials()
 			c := r.put("one", "two", "three")
 			r.clock.Advance(at)
 			r.begin(func() error { r.s.Close(); return nil }).want(nil)
@@ -379,66 +377,41 @@ func (r *rig) holdWrite(n int) (held <-chan struct{}, release func()) {
 
 // A brew is begun at the machine while the state file is being written.
 func TestBrewByHandDuringADialWrite(t *testing.T) {
-	for _, before := range []bool{false, true} { // the dial was stale before
-		for write := 1; write <= 2; write++ {
-			if before && write == 2 {
-				continue // stale is on disk already, so there is no second write
-			}
-			t.Run(fmt.Sprintf("write %d, stale before %v", write, before), func(t *testing.T) {
-				connected(t, func(r *rig) {
-					r.put("one", "two", "three").want(nil)
-					if before {
-						must(t, r.s.change(func(st *state) { st.Dial.Stale = true }))
-					}
-					sent := len(r.m.Frames())
-					held, release := r.holdWrite(write)
-					c := r.put("four", "", "")
-					r.until(held, time.Minute)
-					first := len(r.m.Frames())
-					r.setState(0x22)
-					release()
-					c.want(ErrNotReady)
-					if write == 1 && first != sent {
-						t.Fatalf("sent %#04x before the first write", r.codes(sent))
-					}
-					if after := r.codes(first); len(after) != 0 {
-						t.Fatalf("sent %#04x into a brew", after)
-					}
-					r.wantDial(before, "one", "two", "three")
-					r.cancel().want(nil)
-					r.boot()
-					r.wantDial(before, "one", "two", "three")
-					// The mode is put back by the next write, if it was changed.
-					if got := r.s.state.Dial.AutoAfter; got != (write == 2) {
-						t.Fatalf("autoAfter = %v", got)
-					}
-				})
-			})
+	connected(t, func(r *rig) {
+		r.put("one", "two", "three").want(nil)
+		sent := len(r.m.Frames())
+		held, release := r.holdWrite(1)
+		c := r.put("four", "", "")
+		r.until(held, time.Minute)
+		r.setState(0x22)
+		release()
+		c.want(ErrNotReady)
+		if after := r.codes(sent); len(after) != 0 {
+			t.Fatalf("sent %#04x into a brew", after)
 		}
-	}
+		r.wantDial(false, "one", "two", "three")
+		r.cancel().want(nil)
+		r.boot()
+		r.wantDial(false, "one", "two", "three")
+	})
 }
 
 // The brew can be cancelled while the file is being written, and before that.
 func TestCancelBeforeTheDialFrames(t *testing.T) {
-	for write := 1; write <= 2; write++ {
-		connected(t, func(r *rig) {
-			held, release := r.holdWrite(write)
-			c := r.put("one", "two", "three")
-			r.until(held, time.Minute)
-			r.setState(0x22)
-			r.cancel().want(nil)
-			release()
-			c.want(ErrCancelled)
-			if n := count(r.codes(0), cmdPreset); n != 0 {
-				t.Fatalf("%d presets sent", n)
-			}
-			r.wantDial(false, "", "", "")
-			r.wantSent(0, 0, 1)
-			if !r.m.Auto() {
-				t.Fatal("left in Pro mode")
-			}
-		})
-	}
+	connected(t, func(r *rig) {
+		held, release := r.holdWrite(1)
+		c := r.put("one", "two", "three")
+		r.until(held, time.Minute)
+		r.setState(0x22)
+		r.cancel().want(nil)
+		release()
+		c.want(ErrCancelled)
+		if n := count(r.codes(0), cmdPreset); n != 0 {
+			t.Fatalf("%d presets sent", n)
+		}
+		r.wantDial(false, "", "", "")
+		r.wantSent(0, 0, 1)
+	})
 	service(t, func(r *rig) { // while it waits for the machine's state
 		r.silentAboutItsState()
 		c := r.put("one", "two", "three")
@@ -454,31 +427,29 @@ func TestCancelBeforeTheDialFrames(t *testing.T) {
 		c.want(ErrCancelled)
 		r.wantSent(0, 0, 1)
 		stop.wait()
-		if n := count(r.codes(0), cmdMode); n != 0 {
+		if n := count(r.codes(0), cmdPreset); n != 0 {
 			t.Fatal("frames were sent")
 		}
 	})
 }
 
 func TestTheLinkIsLostDuringADialSave(t *testing.T) {
-	for write := 1; write <= 2; write++ {
-		connected(t, func(r *rig) {
-			held, release := r.holdWrite(write)
-			c := r.put("one", "two", "three")
-			r.until(held, time.Minute)
-			sent := len(r.m.Frames())
-			r.m.DropLink()
-			r.clock.Advance(10 * time.Second) // connected again
-			release()
-			c.want(ErrLinkLost)
-			for _, cmd := range r.codes(sent) {
-				if cmd != 0x1FA4 && cmd != 0x1F56 {
-					t.Fatalf("sent %#04x on the next connection", cmd)
-				}
+	connected(t, func(r *rig) {
+		held, release := r.holdWrite(1)
+		c := r.put("one", "two", "three")
+		r.until(held, time.Minute)
+		sent := len(r.m.Frames())
+		r.m.DropLink()
+		r.clock.Advance(10 * time.Second) // connected again
+		release()
+		c.want(ErrLinkLost)
+		for _, cmd := range r.codes(sent) {
+			if cmd != 0x1FA4 && cmd != 0x1F56 {
+				t.Fatalf("sent %#04x on the next connection", cmd)
 			}
-			r.wantDial(false, "", "", "")
-		})
-	}
+		}
+		r.wantDial(false, "", "", "")
+	})
 }
 
 // The last save fails after the file was replaced, so the disk says that all is
@@ -487,7 +458,7 @@ func TestStaleIsWrittenAfterAHalfFailedSave(t *testing.T) {
 	connected(t, func(r *rig) {
 		n := 0
 		r.s.afterRename = func() error {
-			if n++; n == 3 {
+			if n++; n == 2 {
 				return errors.New("no sync")
 			}
 			return nil
@@ -542,17 +513,9 @@ func TestPutOnDialWhileTheMachineShowsLoading(t *testing.T) {
 					r.brewed()
 				}
 				for range 3 {
-					before := len(r.m.Frames())
 					r.put("one", "two", "three").want(nil)
 					r.wantPresets("one", "two", "three")
 					r.wantDial(false, "one", "two", "three")
-					if !r.m.Auto() {
-						t.Fatal("left in Pro mode")
-					}
-					frames := r.m.Frames()[before:]
-					if gap := frames[2].At.Sub(frames[0].At); brewed && gap < 2250*time.Millisecond {
-						t.Fatalf("a preset was sent %v after the session start, while Loading was shown", gap)
-					}
 				}
 				// A brew right after it.
 				commits := count(r.codes(0), cmdCommit)
@@ -563,19 +526,30 @@ func TestPutOnDialWhileTheMachineShowsLoading(t *testing.T) {
 			})
 		})
 	}
-	// It comes while the file is being written.
 	connected(t, func(r *rig) {
-		r.brewedUnplayed()
-		r.echoes(1600*time.Millisecond, 2600*time.Millisecond)
-		held, release := r.holdWrite(2)
-		c := r.put("one", "two", "three")
-		r.until(held, time.Minute)
-		r.clock.Advance(500 * time.Millisecond)
-		r.wantState(protocol.Loading)
-		release()
+		c := r.loadingDuringADialSave()
+		r.clock.Advance(time.Second)
+		if n := count(r.codes(0), cmdPreset); n != 0 || !c.running() {
+			t.Fatalf("%d presets sent, running %v", n, c.running())
+		}
+		r.setState(0x41)
 		c.want(nil)
 		r.wantDial(false, "one", "two", "three")
 	})
+}
+
+// loadingDuringADialSave begins a dial write, and has the machine show Loading
+// while the file is being written.
+func (r *rig) loadingDuringADialSave() *call {
+	r.Helper()
+	r.brewedUnplayed()
+	held, release := r.holdWrite(1)
+	c := r.put("one", "two", "three")
+	r.until(held, time.Minute)
+	r.setState(0x1D)
+	r.wantState(protocol.Loading)
+	release()
+	return c
 }
 
 // brewedUnplayed is brewed on a machine that nothing runs yet.
@@ -587,43 +561,33 @@ func (r *rig) brewedUnplayed() {
 }
 
 func TestLoadingThatDoesNotEnd(t *testing.T) {
-	for _, rest := range []time.Duration{6 * time.Second, time.Hour} {
-		t.Run(rest.String(), func(t *testing.T) {
-			connected(t, func(r *rig) {
-				r.brewedUnplayed()
-				r.echoes(0, rest)
-				c := r.put("one", "two", "three")
-				c.want(ErrNotReady)
-				if text := c.err.Error(); strings.Contains(text, "Someone") || strings.Contains(text, "Pro mode") == r.m.Auto() {
-					t.Fatalf("in Auto mode %v, message = %q", r.m.Auto(), text)
-				}
-				if want := rest < time.Minute; r.m.Auto() != want {
-					t.Fatalf("in Auto mode %v, want %v", r.m.Auto(), want)
-				}
-				if n := count(r.codes(0), cmdPreset); n != 0 {
-					t.Fatalf("%d presets sent", n)
-				}
-				r.wantDial(false, "", "", "")
-			})
-		})
-	}
+	connected(t, func(r *rig) {
+		c := r.loadingDuringADialSave()
+		c.want(ErrNotReady)
+		if text := c.err.Error(); strings.Contains(text, "Someone") {
+			t.Fatalf("message = %q", text)
+		}
+		if n := count(r.codes(0), cmdPreset); n != 0 {
+			t.Fatalf("%d presets sent", n)
+		}
+		r.wantDial(false, "", "", "")
+	})
 }
 
 func TestCancelWhileLoadingIsWaitedFor(t *testing.T) {
 	connected(t, func(r *rig) {
-		r.brewedUnplayed()
-		r.echoes(0, 3*time.Second)
-		c := r.put("one", "two", "three")
-		r.clock.Advance(2 * time.Second)
-		r.wantState(protocol.Loading)
+		c := r.loadingDuringADialSave()
+		r.clock.Advance(time.Second)
 		if !c.running() {
 			t.Fatalf("over already: %v", c.err)
 		}
-		r.cancel().want(nil)
+		stop := r.cancel()
 		c.want(ErrCancelled)
+		r.setState(0x41)
+		stop.want(nil)
 		r.wantSent(1, 0, 1)
-		if n := count(r.codes(0), cmdPreset); n != 0 || !r.m.Auto() {
-			t.Fatalf("%d presets sent, in Auto mode %v", n, r.m.Auto())
+		if n := count(r.codes(0), cmdPreset); n != 0 {
+			t.Fatalf("%d presets sent", n)
 		}
 		r.wantDial(false, "", "", "")
 	})
