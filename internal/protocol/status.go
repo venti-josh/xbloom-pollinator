@@ -24,11 +24,14 @@ const (
 	AwaitingConfirm              // committed, counting down until confirmed
 	SavingPresets
 	PresetsSaved
+	Resting // left alone for a while, or just awake: it has to be asked what it is doing
+	Asleep  // left alone for longer: the cup weight is frozen
 )
 
 // states are the codes of docs/protocol.md, "Machine states".
 var states = map[byte]State{
 	0x01: Idle,
+	0x0A: Resting,
 	0x0C: Error, // no water
 	0x0F: Error, // no beans
 	0x10: Brewing,
@@ -66,7 +69,7 @@ type Event struct {
 	// less certain: look at Kind too when waiting for the machine to change.
 	HasState  bool
 	State     State
-	Raw       byte // the state code
+	Raw       byte // the state code; 0 if the notification has none, as for Asleep
 	ErrorCode int
 	WaterG    float64
 	CoffeeG   float64
@@ -78,6 +81,8 @@ const (
 	cmdWaterWeight uint16 = 0x9E4B
 	cmdCupWeight   uint16 = 0x5015
 	cmdMachineInfo uint16 = 0x9E49
+	cmdAsleep      uint16 = 0x1F49 // these two are a marker and no data
+	cmdAwake       uint16 = 0x1F4B
 
 	marker       = 0xC1 // first byte of a notification's payload
 	presetMarker = 0xC2
@@ -125,6 +130,10 @@ func ParseNotification(b []byte) (Event, bool) {
 	case f.Cmd == cmdState && len(data) > 0:
 		e.Kind = KindState
 		e.setState(data[0])
+	case f.Cmd == cmdAsleep && len(data) == 0:
+		e.Kind, e.HasState, e.State = KindState, true, Asleep
+	case f.Cmd == cmdAwake && len(data) == 0:
+		e.Kind, e.HasState, e.State = KindState, true, Resting
 	case (f.Cmd == cmdWaterWeight || f.Cmd == cmdCupWeight) && len(data) >= 4:
 		g := float64(math.Float32frombits(binary.LittleEndian.Uint32(data)))
 		if f.Cmd == cmdWaterWeight {

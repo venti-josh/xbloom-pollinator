@@ -1,7 +1,9 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/hex"
+	"slices"
 	"strings"
 	"testing"
 
@@ -61,5 +63,54 @@ func TestSavePresetsRefusesInvalid(t *testing.T) {
 		if !strings.Contains(err.Error(), "preset "+slot) || !strings.Contains(err.Error(), "grind") {
 			t.Errorf("error = %q", err)
 		}
+	}
+}
+
+// A slot with another cup than the Omni dripper, as the owner's xBloom app wrote
+// it. Its second pour has a flow of 0, which our limits refuse, so only the head
+// of the frame, up to the flags, is compared.
+func TestPresetFlagsSayTheCup(t *testing.T) {
+	captured, err := hex.DecodeString("580102f62c21000000" + "0102151037550200fb0078230555000000000000fe32" + "97f4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Decode(captured); err != nil {
+		t.Fatal(err)
+	}
+	other := example()
+	other.DoseG, other.Grind, other.Cup = 12, 0, recipe.OtherCup
+	other.Pours = []recipe.Pour{
+		{VolumeML: 55, TempC: 85, Pattern: recipe.Spiral, FlowRate: 3.5},
+		{VolumeML: 5, TempC: 85, Pattern: recipe.Spiral, FlowRate: 3.5},
+	}
+	named := example()
+	named.Cup = recipe.Omni
+	frames, err := SavePresets(example(), named, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head = 12 // header and length, 01, slot and flags
+	if got := frames[2]; !bytes.Equal(got[:head], captured[:head]) {
+		t.Errorf("head = % x, want % x", got[:head], captured[:head])
+	}
+	for i, flags := range []byte{0x12, 0x12, 0x15} {
+		if got := frames[i][head-1]; got != flags {
+			t.Errorf("frame %d: flags %#02x, want %#02x", i, got, flags)
+		}
+	}
+	// The scale is the other half of the byte.
+	if got := presetFrame(2, false, other)[head-1]; got != 0x05 {
+		t.Errorf("flags without the scale = %#02x, want 0x05", got)
+	}
+}
+
+// What is loaded to be brewed holds no cup type that we know.
+func TestLoadFramesDoNotSayTheCup(t *testing.T) {
+	other := example()
+	other.Cup = recipe.OtherCup
+	want, _ := LoadFrames(example())
+	got, err := LoadFrames(other)
+	if err != nil || !slices.Equal(hexes(got), hexes(want)) {
+		t.Errorf("frames = %v, %v", hexes(got), err)
 	}
 }

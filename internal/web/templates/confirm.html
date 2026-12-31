@@ -11,6 +11,7 @@
 <div><dt>Grind</dt><dd>{{.Row.GrindSize}}</dd></div>
 </dl>
 {{if .Ground}}<p>The machine doesn’t grind for this one: put in ground coffee.</p>
+{{end}}{{if .Other}}<p>Use another cup, not the Omni dripper.</p>
 {{end}}{{if .Ready}}<form method="post" action="/brew" class="consent" data-wait="Starting…" data-limit="60" data-say="said" data-lost="The Pi didn’t answer. The brew may be running: look at the machine.">
 <input type="hidden" name="id" value="{{.Row.ID}}">
 <input type="hidden" name="token" value="{{.Token}}">

@@ -321,6 +321,11 @@ func TestStatusOfEachState(t *testing.T) {
 	in := func(s protocol.State, code int) look {
 		return look{allowed: true, link: link.Status{Link: link.Connected, Machine: protocol.Event{State: s, ErrorCode: code}}}
 	}
+	rested := func(s, from protocol.State) look {
+		x := in(s, 0)
+		x.link.RestedFrom = from
+		return x
+	}
 	brew := core.Activity{Kind: core.KindBrew, Started: began}
 	doubt, lost := brew, brew
 	doubt.Detail = "The machine may still be brewing."
@@ -333,6 +338,13 @@ func TestStatusOfEachState(t *testing.T) {
 	}{
 		"idle":              {in(protocol.Idle, 0), "idle", ""},
 		"auto":              {in(protocol.AutoSelector, 0), "idle", ""},
+		"resting":           {rested(protocol.Resting, protocol.Idle), "idle", ""},
+		"asleep":            {rested(protocol.Asleep, protocol.Done), "asleep", ""},
+		"rested armed":      {rested(protocol.Resting, protocol.Armed), "unknown", "hasn't said"},
+		"asleep, no beans":  {rested(protocol.Asleep, protocol.Error), "unknown", "hasn't said"},
+		"rested, brewing":   {rested(protocol.Resting, protocol.Brewing), "unknown", "hasn't said"},
+		"rested, no report": {in(protocol.Resting, 0), "unknown", "hasn't said"},
+		"asleep, loaded":    {look{allowed: true, loaded: true, link: link.Status{Link: link.Connected, RestedFrom: protocol.Idle, Machine: protocol.Event{State: protocol.Asleep}}}, "asleep", "may still be loaded"},
 		"unknown":           {in(protocol.Unknown, 0), "unknown", "hasn't said"},
 		"a new state":       {in(protocol.State(99), 0), "unknown", "hasn't said"},
 		"armed":             {in(protocol.Armed, 0), "recipe loaded", "A recipe is loaded"},
@@ -370,6 +382,9 @@ func TestStatusOfEachState(t *testing.T) {
 			t.Errorf("%s: %+v", name, got)
 		}
 		t.Run(name, func(t *testing.T) { (&rig{T: t}).wantIn(got.Message, c.says) })
+	}
+	if got := rested(protocol.Asleep, protocol.Idle).view().Message; !strings.HasPrefix(got, "A brew can start now, once the person has confirmed") || !strings.Contains(got, "wakes when a brew starts") {
+		t.Errorf("asleep: %q", got)
 	}
 	// A lost brew is over after a while, but not a recipe that may be loaded.
 	off := link.Status{Link: link.MachineOff}
@@ -426,6 +441,8 @@ func TestStatusOfEachState(t *testing.T) {
 func TestStatusAgreesWithTheCore(t *testing.T) {
 	for name, set := range map[string]func(r *rig){
 		"ready":     func(*rig) {},
+		"resting":   func(r *rig) { r.m.Rest(); synctest.Wait() },
+		"asleep":    func(r *rig) { r.m.Sleep(); synctest.Wait() },
 		"armed":     func(r *rig) { r.setState(0x1F) },
 		"done":      func(r *rig) { r.setState(0x24) },
 		"brewing":   func(r *rig) { r.setState(0x10) },

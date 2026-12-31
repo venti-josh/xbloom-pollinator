@@ -14,8 +14,9 @@ every fact names where it came from.
 |-----|--------|
 | **[B]** | <https://github.com/Janczykkkko/xbloom-ble> (read at commit `1ce4110`). The file is named after the tag, for example [B protocol.py]. |
 | **[A]** | <https://github.com/matthewnitschke/xbloom-api-doc> (read at commit `82fe6d8`). Example: [A command-frame.md]. |
-| **[M]** | Measured by this project on its own machine: firmware `V12.0D.500`, from a macOS host, 2026-12-26. Logs are in [captures/](captures/); **[M, unpublished log]** marks what rests on a log that is not there. |
+| **[M]** | Measured by this project on its own machine: firmware `V12.0D.500`, from a macOS host on 2026-12-26 and from a Raspberry Pi Zero W on 2026-12-30. Logs are in [captures/](captures/); **[M, unpublished log]** marks what rests on a log that is not there. |
 | **[X]** | xBloom's own servers, seen on 2026-12-26: a reply to one public share link, the page it opens and that page's script. Used only under [Share links](#share-links). Not tried on the machine. |
+| **[I]** | The official iPhone app writing to the same machine, recorded by this project on 2026-12-30 on the phone, with its owner. The recording held all the phone's Bluetooth traffic, so it is not published. |
 
 [A] also relays facts from <https://github.com/fhenwood/PyBloom> (marked
 "PyBloom" below), and [B]'s cloud code says it follows
@@ -117,7 +118,8 @@ follows it (so data starts at offset 10).
 | `0x5015` (20501) | `15 50` | cup (coffee) weight | float32, grams |
 | `0x9E49` (40521) | `49 9e` [M] | machine information | see below |
 | `0x2CF6` (11510) | `f6 2c` | a preset slot was received | marker is `0xC2`, not `0xC1` |
-| `0x1F4B` (8011) | `4b 1f` | unknown; seen once, just after connecting [M] | none |
+| `0x1F49` (8009) | `49 1f` | fell asleep: see [Left alone](#left-alone) [M] | none |
+| `0x1F4B` (8011) | `4b 1f` | awake again, right after a session start [M] | none |
 
 Points where the sources differ or are thin:
 
@@ -255,6 +257,7 @@ The first data byte of a `0x1F57` notification. [B telemetry.py],
 | State | Meaning |
 |-------|---------|
 | `0x01` | idle; also after a brew, once the cup is lifted |
+| `0x0A` | at rest, five minutes after the last state: see [Left alone](#left-alone) [M] |
 | `0x0C` | refused: no water |
 | `0x0F` | refused: no beans; the machine waits |
 | `0x10` | brewing (pouring) |
@@ -282,6 +285,35 @@ The first data byte of a `0x1F57` notification. [B telemetry.py],
   `0x1D` is not a recipe being loaded. [M]
 - Connecting to a machine that had been left armed brought no state
   notification in the few seconds before we cancelled. [M]
+
+### Left alone
+
+Measured twice with the link held and nobody at the machine, which rested in Auto
+mode [M] ([captures/pi-hold.log](captures/pi-hold.log),
+[captures/pi-wake.log](captures/pi-wake.log)):
+
+| After | What the machine does |
+|-------|-----------------------|
+| 5 min | reports state `0x0A` |
+| 10 min | sends `0x1F49`; no more water weight comes, and the cup weight stays at exactly 50.0 g, which is not a reading |
+
+```
+580207571f10000000c10a00000038f3    state 0x0A, captured
+580207491f0c000000c147b4            0x1F49, captured
+5802074b1f0c000000c1fc83            0x1F4B, captured
+```
+
+- That `0x1F49` means asleep and `0x1F4B` awake is our reading of this. We did not
+  look at the screen.
+- A held connection does not keep the machine awake, and sleep does not end the
+  connection: it lasted an hour with no drop.
+- Session start and the status handshake wake it. `0x41` came within a second and a half,
+  from `0x0A` and from sleep, and after sleep `0x1F4B` came first. The weights were
+  real again, and the five and ten minutes started over. A new connection with the
+  same two commands also woke it.
+- During sleep it sent five bursts of about 6 kB within an hour, at irregular
+  times. The first packet of each starts like a frame, with command and length 0,
+  and then holds zeros. We did not record the rest. They are not frames.
 
 ## Commands
 
@@ -416,10 +448,14 @@ One pour is 8 bytes:
 | spiral | yes | `02` | `02` |
 | spiral | no | `02` | `00` |
 | ring | no | `01` | `00` |
-| center | no | `00` | `01` |
+| center | no | `00` | `00` |
 
 [B protocol.py] says that only some of these combinations were verified in its
-capture and the rest are extrapolated, without saying which.
+capture and the rest are extrapolated, without saying which. It gives `00 01`
+for center; the app sends `00 00` [I], and so do we. In the app's writes byte 3
+took the values 0 to 3 with spiral, 0 with ring and 0 with center [I]. That fits
+two bits, 1 for agitation before the pour and 2 for after, as the share links
+have them, but we did not check it against the recipes.
 
 **Over 127 ml.** For each full 127 ml while more than 127 remains, emit a 4-byte
 segment `[127, temp, pattern, agitation]`, then one 8-byte segment with the
@@ -521,7 +557,8 @@ The dose is not sent; only the ratio byte.
 
 - **Always write all three.** The machine stores them together. One or two
   leaves it stuck at state `0x43` showing RETRY. There is no commit frame.
-- **Pro mode only.** In Auto mode (`0x41`) writes are rejected.
+- **Pro mode only,** says [B protocol.py]: in Auto mode (`0x41`) writes are
+  rejected. The app does it differently, see below.
 
 Sequence: session start; switch to Pro; wait for state `0x01`; wait 1 s; write
 A, B, C 0.5 s apart; wait for state `0x25` (by way of `0x43`), then `0x01`;
@@ -533,6 +570,23 @@ Mode switch `0x2CF7`, type `0x02`, payload `01` then four bytes:
 580102f72c1000000001000000002a90    Pro  (00 00 00 00), captured
 580102f72c100000000191327856ff58    Auto (91 32 78 56), captured
 ```
+
+**What the app does** [I], in all four writes recorded, each for a change to one
+dial:
+
+- It sends all three slots, from Auto mode (`0x41`), with no session start and no
+  mode switch before them.
+- It sends the next slot as soon as the one before is acknowledged (`0x2CF6`,
+  marker `0xC2`), which takes about 0.5 s.
+- The machine then reports `0x43`, sends `0x2CF8` (marker `0xC2`), reports `0x25`,
+  and is back at `0x41` about 4.5 s after the last slot was sent.
+- Two slots had flags `0x12`. The third, a recipe without grinding, had `0x15`.
+  In the app the first two recipes use the Omni dripper and the third the cup
+  type "Other", so the low half is most likely the cup type: 2 Omni, 5 other.
+  We send `0x12` or `0x15`, by the recipe's cup.
+
+Our program still switches to Pro mode as [B] describes. Neither way has been
+tried from it on a real machine.
 
 PyBloom also has an 11511 form with a one-byte payload, `01` for easy and `02`
 for pro ([A easy-mode-slots.md]). Unverified.
@@ -552,13 +606,17 @@ machine offers no way to do it and that the official app does not read them
 either; it sends its own copy again. [A] says nothing about reading them. Neither
 claim is proof that no command exists.
 
+**The app does not read them** [I]. On connecting it sent the session start and
+nothing else, and opening its screen for the three dials sent nothing. It shows
+what it knows itself.
+
 Command codes near the preset commands:
 
 | Code | Decimal | What is known |
 |------|---------|---------------|
 | `0x2CF6` | 11510 | write a preset |
 | `0x2CF7` | 11511 | switch mode |
-| `0x??F8` | | a notification when presets are saved; only the low byte is given. `0x2CF8` (11512) would be the natural guess, and is a guess |
+| `0x2CF8` | 11512 | a notification when presets are saved [I]; the sources give only the low byte |
 
 No other code in the 11500 range appears in either source.
 
@@ -584,15 +642,18 @@ resting in Auto mode and empty. The state never changed.
 580207f42c10000000c2e8030000c008    reply to 11508, captured [M, unpublished log]
 ```
 
-What 880 and 1000 mean is unknown. Four bytes cannot hold a recipe. **Whether the
-presets can be read is still open**: other payloads, the command type `0x01`,
-codes outside this range and Pro mode were not tried.
+What 880 and 1000 mean is unknown. Four bytes cannot hold a recipe. **We know of
+no way to read the presets**, and the app uses none. That is not proof: other
+payloads, the command type `0x01`, codes outside this range and Pro mode were
+not tried.
 
 ### Other leads
 
+The information dump `0x9E49` is not one: it was the same, byte for byte, with
+another recipe on dial B and with the first one back [I].
+
 None of these is known to carry preset data:
 
-- the undecoded bytes of the information dump `0x9E49`;
 - notifications the machine might send when a preset is selected by pressing its
   dial (turning the dials sent nothing);
 - the decimal-code readouts above (8105 to 8108) report current settings, not
@@ -650,16 +711,19 @@ has its shape with made-up values.
 
 What the import does where our recipe cannot say the same thing: agitation after
 a pour becomes agitate; agitation before a pour and bypass water are left out; a
-tea recipe is refused. Each of the first two is written in the recipe's notes.
+tea recipe is refused. An xPod recipe, and any cup type not in the table, becomes one
+for another cup. Agitation, bypass water and an xPod are written in the recipe's notes.
 
 ## Unknown
 
 - Whether anything can read the dial presets (above).
-- What the replies to 11506 and 11508, the `0x2D5D` frame, `0x1F4B` and the
+- The preset flags for an xPod and for tea, and what changes if a recipe for
+  another cup is written with `0x12`.
+- What the replies to 11506 and 11508, the `0x2D5D` frame and the
   binary part of the machine information mean.
 - The meaning of `0x1FA8`.
-- Whether the machine sleeps. A held connection lasted 2 minutes 30 seconds with
-  no drop [M]; longer was not tried.
+- What the bursts of data during sleep hold, and whether a sleeping machine takes a
+  recipe without being woken first.
 - Anything in Pro mode.
 - What `ffe3` carries, and the brew progress notifications.
 - The bytes for the "RT" and "BP" temperatures.

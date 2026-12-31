@@ -31,6 +31,7 @@ type pace struct {
 	baseline                           time.Duration // before try-read sends
 	afterStop                          time.Duration // try-read's watch after Ctrl-C
 	afterCancel                        time.Duration
+	beforeWake                         time.Duration // from resting or sleep to the handshake
 	weights                            time.Duration // between weight summaries
 	connect                            time.Duration // for one attempt
 	retry, retryMax                    time.Duration // hold's backoff
@@ -46,6 +47,7 @@ var defaultPace = pace{
 	baseline:     3 * time.Second,
 	afterCancel:  5 * time.Second,
 	afterStop:    3 * time.Second,
+	beforeWake:   20 * time.Second,
 	weights:      10 * time.Second,
 	connect:      45 * time.Second,
 	retry:        time.Second,

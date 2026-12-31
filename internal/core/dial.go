@@ -88,9 +88,10 @@ func (s *Service) compare(r recipe.Recipe) LibraryState {
 // takes only all three at once, so slots that are neither given nor known are
 // refused with a *SlotsUnknownError. It never starts a brew.
 //
-// Until the first frame is sent, the end of ctx ends the call; after that
-// nothing but a lost link does. ErrPresetsNotSaved means that the machine may
-// hold anything, and the dial is stale.
+// Until the first frame of the write is sent, also while a machine that sleeps is
+// woken, the end of ctx ends the call; after that nothing but a lost link does.
+// ErrPresetsNotSaved means that the machine may hold anything, and the dial is
+// stale.
 func (s *Service) PutOnDial(ctx context.Context, ids [3]string, author string) error {
 	o, err := s.begin(KindDial)
 	if err != nil {
@@ -201,6 +202,8 @@ func (w *presetWrite) claim(want protocol.State) error {
 	case want:
 	case protocol.Loading:
 		return errStillLoading
+	case protocol.Resting, protocol.Asleep:
+		return errRestsAgain
 	default:
 		return errByHand
 	}
@@ -250,6 +253,8 @@ func (w *presetWrite) awaitLoaded() {
 }
 
 var errStillLoading = ErrNotReady.saying("The machine did not come to rest in time, so the recipes on the dials were not changed. Try again in a moment.")
+
+var errRestsAgain = ErrNotReady.saying("The machine went to rest just now, so the recipes on the dials were not changed. Try again.")
 
 var errByHand = ErrNotReady.saying("Someone used the machine just now, so the recipes on the dials were not changed. Try again when it is at rest.")
 

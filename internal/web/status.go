@@ -66,13 +66,20 @@ type snapshot struct {
 	uncancelled   bool // it was not confirmed
 	cancelled     bool // it was, a moment ago
 	cancelledName string
-	// Calls from the page that have not returned. The core's activity begins a
-	// moment after a Brew or PutOnDial does.
+	// Calls that have not returned; of cancels, only those from the page. The core's
+	// activity begins some seconds after a Brew or PutOnDial if the machine has to
+	// wake.
 	starting, writing, cancelling bool
 }
 
 func (s *server) look() snapshot {
 	x := snapshot{now: s.now(), link: s.owner.Status(), starting: s.starting.Load() > 0, writing: s.writing.Load() > 0, cancelling: s.cancelling.Load() > 0}
+	switch s.svc.Underway() { // also from an agent
+	case core.KindBrew:
+		x.starting = true
+	case core.KindDial:
+		x.writing = true
+	}
 	x.activity, _ = s.svc.Activity() // before MayBeLoaded, which says why
 	x.loaded = s.svc.MayBeLoaded()
 	x.lost, x.pouring = s.svc.MayBePouring()
@@ -136,10 +143,11 @@ var stateNames = map[protocol.State]string{
 	protocol.Unknown: "unknown", protocol.Idle: "idle", protocol.AutoSelector: "auto selector", protocol.Armed: "armed",
 	protocol.Brewing: "brewing", protocol.Paused: "paused", protocol.Done: "done", protocol.Error: "error",
 	protocol.Loading: "loading", protocol.AwaitingConfirm: "awaiting confirm", protocol.SavingPresets: "saving presets",
-	protocol.PresetsSaved: "presets saved",
+	protocol.PresetsSaved: "presets saved", protocol.Resting: "resting", protocol.Asleep: "asleep",
 }
 
 func (x snapshot) view() Status {
+	x.link.Machine.State = x.link.Doing()
 	m := x.link.Machine
 	v := Status{Link: x.link.Link.String(), Machine: stateNames[m.State], Inferred: x.link.StateInferred}
 	connected := x.link.Link == link.Connected
@@ -258,7 +266,11 @@ func (x snapshot) view() Status {
 	// Out of reach of Cancel, a machine in doubt can still be let go.
 	v.Release = idle && !x.released && x.link.Note != link.NoteStuck && !(connected && (x.loaded || pouring || held(m.State)))
 	idle = idle && !x.loaded && !pouring
-	rests := connected && (m.State == protocol.Idle || m.State == protocol.AutoSelector)
+	rests := false
+	switch m.State {
+	case protocol.Idle, protocol.AutoSelector, protocol.Resting, protocol.Asleep: // a brew wakes it
+		rests = connected
+	}
 	v.Ready = idle && !x.released && rests // as the core sees it, also if that is only inferred
 	v.Free = idle && (v.Ready || !v.Cancel)
 	v.State = v.Headline
@@ -345,8 +357,10 @@ func inWords(text string) string {
 
 func machineWords(m protocol.Event) (headline, detail, tone string) {
 	switch m.State {
-	case protocol.Idle, protocol.AutoSelector:
+	case protocol.Idle, protocol.AutoSelector, protocol.Resting:
 		return "Ready to brew", "", "ok"
+	case protocol.Asleep:
+		return "Asleep", "It wakes when you brew.", "ok"
 	case protocol.Armed:
 		return "A recipe is loaded", "It brews if someone presses the button on the machine.", "busy"
 	case protocol.Loading:
@@ -379,7 +393,7 @@ func machineWords(m protocol.Event) (headline, detail, tone string) {
 // machine that ran out of water or beans may go on when it has some.
 func harmless(s protocol.State) bool {
 	switch s {
-	case protocol.Idle, protocol.AutoSelector, protocol.Done, protocol.SavingPresets, protocol.PresetsSaved:
+	case protocol.Idle, protocol.AutoSelector, protocol.Done, protocol.SavingPresets, protocol.PresetsSaved, protocol.Resting, protocol.Asleep:
 		return true
 	}
 	return false

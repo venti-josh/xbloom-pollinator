@@ -25,6 +25,18 @@ The two reply frames are quoted in [../protocol.md](../protocol.md). Hidden
 parts show as `[N bytes hidden]`. No capture here holds the machine's serial
 number or Bluetooth address.
 
+From a Raspberry Pi Zero W on 2026-12-30, with the same machine. Nobody touched
+it, apart from something put on the scale for a moment early in the first. Weight
+summaries that repeat the one before are left out.
+
+| File | Command and what was done |
+|------|---------------------------|
+| [pi-hold.log](pi-hold.log) | `probe hold --for 1h`: no drop; the machine rested after 5 minutes and slept after 10 |
+| [pi-wake.log](pi-wake.log) | `probe hold --for 19m --wake`: the handshake repeated 20 s after it rested, and 20 s after it fell asleep |
+
+The probe was changed between the two: in the first it still took `0x1F49` for
+machine information, and hid its data.
+
 ## What is not here
 
 Some statements marked [M] in [../protocol.md](../protocol.md) rest on logs that

@@ -162,6 +162,17 @@ func (s *Service) end(o *operation) {
 	s.wg.Done()
 }
 
+// Underway returns the kind of a Brew or PutOnDial that has not returned, or "".
+// Its activity begins later, once the machine is awake and ready.
+func (s *Service) Underway() Kind {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.op == nil || s.op.kind == kindRelease {
+		return ""
+	}
+	return s.op.kind
+}
+
 func (s *Service) at(where string) {
 	if s.seam != nil {
 		s.seam(where)
@@ -232,7 +243,8 @@ func (s *Service) useToken(name, recipeID string) (token, error) {
 		delete(s.tokens, name)
 		return token{}, errCancelledSince
 	}
-	if ok && s.op == nil && s.cancelling == 0 && atRest(s.owner.Status()) == nil {
+	st := s.owner.Status()
+	if ok && s.op == nil && s.cancelling == 0 && (atRest(st) == nil || sleeps(st.Machine.State)) {
 		if err := s.inTheWay(); err != nil {
 			return token{}, err
 		}
@@ -276,7 +288,8 @@ var errReleased = ErrMachineOff.saying("The machine has been let go for the xBlo
 
 // ready returns the status of a machine at rest, or why nothing can be sent to
 // it. Just after connecting the state can be unknown for a moment, and it waits
-// for that.
+// for that. A machine that sleeps is woken, unless a recipe may be loaded or a
+// brew running.
 func (s *Service) ready(ctx context.Context, o *operation) (link.Status, error) {
 	updates, unsubscribe := s.owner.Subscribe()
 	defer unsubscribe()
@@ -293,23 +306,29 @@ func (s *Service) ready(ctx context.Context, o *operation) (link.Status, error) 
 		case <-o.ctx.Done():
 		case <-s.ctx.Done():
 		}
+		if why := s.over(ctx, o); why != nil {
+			return st, why
+		}
 		switch {
-		case o.ctx.Err() != nil:
-			return st, context.Cause(o.ctx)
-		case s.ctx.Err() != nil:
-			return st, ErrClosed
-		case ctx.Err() != nil:
-			return st, ErrCancelled.saying("The request was dropped before anything was sent.").because(ctx.Err())
 		case !open:
 			return st, ErrMachineOff
 		case st.Link == link.Connected && st.Machine.State == protocol.Unknown && !timeout:
+		case st.Link == link.Connected && sleeps(st.Machine.State):
+			s.mu.Lock()
+			err := s.inTheWay()
+			s.mu.Unlock()
+			if err != nil {
+				return st, err
+			}
+			return s.wake(ctx, o, st)
 		default:
 			return st, atRest(st)
 		}
 	}
 }
 
-// atRest says what stands in the way of using the machine.
+// atRest says what stands in the way of using the machine. One that sleeps has to
+// be woken first; see ready.
 func atRest(st link.Status) error {
 	switch st.Link {
 	case link.Connected:
@@ -323,6 +342,8 @@ func atRest(st link.Status) error {
 	switch st.Machine.State {
 	case protocol.Idle, protocol.AutoSelector:
 		return nil
+	case protocol.Resting, protocol.Asleep:
+		return errNotAwake
 	case protocol.Armed:
 		return ErrNotReady.saying("A recipe is already loaded: cancel it first.")
 	case protocol.Loading:

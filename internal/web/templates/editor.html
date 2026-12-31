@@ -34,7 +34,8 @@
 {{template "choose" .RPM}}
 </div>
 {{template "errors" .Errors "dose" "grind" "rpm"}}<p class="quiet">Grind 0 is for coffee that is already ground.</p>
-<div class="heading"><h2>Pours</h2><output id="total" class="tabular">{{.Total}}</output></div>
+{{template "choose" .Cup}}
+{{template "errors" .Errors "cup"}}<div class="heading"><h2>Pours</h2><output id="total" class="tabular">{{.Total}}</output></div>
 {{template "errors" .Errors "pours" "ratio"}}<div id="pours">
 {{range .Pours}}<fieldset class="pour">
 <legend>Pour {{.Number}}</legend>

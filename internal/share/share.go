@@ -224,6 +224,15 @@ func read(body []byte) (recipe.Recipe, []Note, error) {
 	r.DoseG, _ = number(vo, "dose", "dose")
 	r.Grind = grind(vo, note, whole)
 	r.RPM = whole(vo, "rpm", "RPM", -1)
+	// cupType 4, tea, is refused above.
+	switch vo["cupType"] {
+	case nil, 2.0: // the Omni dripper
+	case 1.0:
+		r.Cup = recipe.OtherCup
+		differs("xBloom's version is for an xPod, which can't be set here: the dials would not know it as one.")
+	default:
+		r.Cup = recipe.OtherCup
+	}
 
 	total, spiral := 0.0, false
 	var boiling, room, shaken []int              // the pours

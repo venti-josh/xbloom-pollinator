@@ -100,7 +100,7 @@ func (r *rig) states() string {
 	r.t.Helper()
 	var codes []string
 	for _, e := range r.events() {
-		if e.Kind == protocol.KindState {
+		if e.Kind == protocol.KindState && e.Raw != 0 {
 			codes = append(codes, fmt.Sprintf("%02x", e.Raw))
 		}
 	}
@@ -125,7 +125,7 @@ func TestHandshake(t *testing.T) {
 			t.Errorf("firmware = %q", e.Firmware)
 		}
 	}
-	want := []protocol.Kind{protocol.KindAck, protocol.KindAck, protocol.KindMachineInfo, protocol.KindState, protocol.KindOther}
+	want := []protocol.Kind{protocol.KindAck, protocol.KindAck, protocol.KindMachineInfo, protocol.KindState, protocol.KindState}
 	if !slices.Equal(kinds, want) {
 		t.Errorf("kinds = %v, want %v", kinds, want)
 	}
@@ -399,6 +399,24 @@ func TestPresets(t *testing.T) {
 	r.wantStates("41")
 	if !r.m.Auto() {
 		t.Error("not in Auto mode")
+	}
+}
+
+func TestPresetsOfAnotherCup(t *testing.T) {
+	r := newRig(t)
+	r.connect()
+	other := example()
+	other.Cup = recipe.OtherCup
+	frames, err := protocol.SavePresets(example(), other, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.write(protocol.SetMode(false), frames[0], frames[1], frames[2])
+	r.wantStates("01 43 25 01")
+	for i, p := range r.m.Presets() {
+		if !bytes.Equal(p, frames[i]) {
+			t.Errorf("preset %d = % x, want % x", i, p, frames[i])
+		}
 	}
 }
 

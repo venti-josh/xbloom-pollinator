@@ -35,6 +35,7 @@ type apiEntry struct {
 	Dose     float64      `json:"dose"`
 	Grind    int          `json:"grind"`
 	RPM      int          `json:"rpm"`
+	Cup      string       `json:"cup,omitempty"` // left out for the Omni dripper
 	Pours    []apiPour    `json:"pours"`
 	Problems []apiProblem `json:"problems,omitempty"`
 	Error    string       `json:"error,omitempty"`
@@ -42,7 +43,7 @@ type apiEntry struct {
 
 func apiEntryOf(e library.Entry) apiEntry {
 	r := e.Recipe
-	out := apiEntry{ID: r.ID, Name: r.Name, Notes: r.Notes, Dose: r.DoseG, Grind: r.Grind, RPM: r.RPM, Pours: []apiPour{}}
+	out := apiEntry{ID: r.ID, Name: r.Name, Notes: r.Notes, Dose: r.DoseG, Grind: r.Grind, RPM: r.RPM, Cup: r.Cup, Pours: []apiPour{}}
 	for _, p := range r.Pours {
 		out.Pours = append(out.Pours, apiPour{p.VolumeML, p.TempC, p.Pattern, p.Agitate, p.PauseS, p.FlowRate})
 	}

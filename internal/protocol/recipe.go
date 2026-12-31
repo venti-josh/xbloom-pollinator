@@ -113,6 +113,6 @@ func patternBytes(p recipe.Pour) (pattern, agitation byte) {
 	case recipe.Ring:
 		return 1, 0
 	default: // center
-		return 0, 1
+		return 0, 0
 	}
 }

@@ -27,6 +27,9 @@ func TestRandomUse(t *testing.T) {
 func (r *rig) useAtRandom(seed uint64) {
 	rnd := rand.New(rand.NewPCG(seed, 1))
 	r.set(func(b *fakemachine.Behavior) { b.BrewTime = 60 * time.Second })
+	if seed%2 == 1 { // a machine that goes to rest far sooner than the real one
+		r.set(func(b *fakemachine.Behavior) { b.Nap = 40 * time.Second })
+	}
 	r.play()
 	// Two strays are believed, as is known, so there are none of them here: one in a
 	// brew that was begun at the machine and kept its link, and one that no other

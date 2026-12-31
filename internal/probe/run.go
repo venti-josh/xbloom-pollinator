@@ -58,6 +58,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, deps Deps
 	var (
 		length             time.Duration
 		summarize, private bool
+		wake               bool
 
 		code         int64
 		codes        int
@@ -78,6 +79,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, deps Deps
 		d := 10 * time.Second
 		if name == "hold" {
 			d = time.Hour
+			flags.BoolVar(&wake, "wake", false, "repeat the handshake when the machine rests or sleeps, to see whether it wakes")
 		}
 		flags.DurationVar(&length, "for", d, "how long to listen")
 		flags.BoolVar(&summarize, "summarize-weights", true, "summarise weight readings instead of printing each")
@@ -164,7 +166,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, deps Deps
 	case "status":
 		return s.status(ctx, length)
 	case "hold":
-		return s.hold(ctx, length)
+		return s.hold(ctx, length, wake)
 	case "load-example":
 		return s.loadExample(ctx)
 	case "try-read":

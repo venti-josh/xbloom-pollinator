@@ -28,7 +28,7 @@ import (
 	"github.com/venti-josh/xbloom-pollinator/internal/web"
 )
 
-var states = []string{"ready", "off", "released", "armed", "brewing", "agent", "unknown-state", "inferred", "slow", "no-water", "stale-dial", "unknown-dial", "empty", "damaged", "unconfirmed", "stuck", "deleted", "dropped"}
+var states = []string{"ready", "off", "released", "armed", "brewing", "agent", "unknown-state", "inferred", "slow", "no-water", "stale-dial", "unknown-dial", "empty", "damaged", "unconfirmed", "stuck", "deleted", "dropped", "resting", "asleep"}
 
 func main() {
 	port := flag.Int("port", 8080, "the port on 127.0.0.1")
@@ -62,6 +62,7 @@ func run(port int, state string, brewTime time.Duration, shared string) error {
 	machine.StartInAuto()
 	machine.Set(func(b *fakemachine.Behavior) {
 		b.BrewTime = brewTime
+		b.Nap = 5 * time.Minute
 		b.NoWater = state == "no-water"
 		b.SwallowCommit = state == "slow"
 		b.NoStateReport = state == "unknown-state" || state == "inferred"
@@ -125,7 +126,7 @@ func begin(ctx context.Context, m *fakemachine.Machine, o *link.Owner, svc *core
 		return err
 	}
 	switch state {
-	case "ready", "no-water", "slow", "stale-dial", "brewing", "agent", "unconfirmed", "deleted", "dropped":
+	case "ready", "no-water", "slow", "stale-dial", "brewing", "agent", "unconfirmed", "deleted", "dropped", "resting", "asleep":
 		if err := svc.PutOnDial(ctx, [3]string{"morning-v60", "ethiopia-light", "decaf-evening"}, "owner"); err != nil {
 			return err
 		}
@@ -135,6 +136,10 @@ func begin(ctx context.Context, m *fakemachine.Machine, o *link.Owner, svc *core
 		return svc.Release()
 	case "armed":
 		m.SetState(0x1F)
+	case "resting":
+		m.Rest()
+	case "asleep":
+		m.Sleep()
 	case "inferred":
 		m.SetState(0x1F)
 		m.DropLink()
@@ -236,7 +241,7 @@ func fill(recipes, statePath, state string) error {
 		"morning-v60":    {Name: "Morning V60", DoseG: 15, Grind: 58, RPM: 120, Pours: []recipe.Pour{pour(45, 93, "spiral", true, 30, 3), pour(105, 92, "spiral", false, 15, 3.2), pour(90, 90, "ring", false, 0, 3.2)}},
 		"ethiopia-light": {Name: "Ethiopia, light roast", Notes: "Finer than the others. Good with soft water.", DoseG: 18, Grind: 52, RPM: 100, Pours: []recipe.Pour{pour(54, 95, "spiral", true, 40, 3), pour(120, 94, "spiral", false, 20, 3.5), pour(114, 93, "center", false, 0, 3.5)}},
 		"decaf-evening":  {Name: "Decaf for the evening", DoseG: 12, Grind: 60, RPM: 90, Pours: []recipe.Pour{pour(36, 90, "spiral", false, 30, 3), pour(144, 88, "ring", false, 0, 3)}},
-		"small-cup":      {Name: "Small cup", DoseG: 8, Grind: 48, RPM: 80, Pours: []recipe.Pour{pour(24, 93, "center", false, 25, 3), pour(96, 92, "spiral", false, 0, 3)}},
+		"small-cup":      {Name: "Small cup", DoseG: 8, Grind: 48, RPM: 80, Cup: recipe.OtherCup, Pours: []recipe.Pour{pour(24, 93, "center", false, 25, 3), pour(96, 92, "spiral", false, 0, 3)}},
 		"shop-ground":    {Name: "Ground at the shop, for guests who like it strong and a little bitter", DoseG: 16, Grind: 0, RPM: 60, Pours: []recipe.Pour{pour(48, 92, "spiral", true, 30, 3), pour(160, 90, "spiral", false, 0, 3)}},
 	} {
 		files[id] = r.YAML()

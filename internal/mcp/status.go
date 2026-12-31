@@ -47,7 +47,8 @@ type activityJSON struct {
 // look is what a status is made of.
 type look struct {
 	now      time.Time
-	starting bool // a start_brew has not returned
+	starting bool // a brew is being started, by whomever
+	writing  bool // the dials are being written, or the machine woken for that
 	activity core.Activity
 	loaded   bool
 	pouring  bool      // the link was lost in a brew that may still be going on
@@ -61,6 +62,8 @@ type look struct {
 func (s *server) machineStatus(_ context.Context, who caller, _ nothing) (statusOut, error) {
 	// Before anything is read: what ends after this has not been seen.
 	x := look{starting: s.look(who), now: s.now()}
+	underway := s.svc.Underway()
+	x.starting, x.writing = x.starting || underway == core.KindBrew, underway == core.KindDial
 	x.activity, _ = s.svc.Activity()
 	x.loaded = s.svc.MayBeLoaded() // after the activity, as the core says
 	x.lost, x.pouring = s.svc.MayBePouring()
@@ -82,10 +85,11 @@ var stateNames = map[protocol.State]string{
 	protocol.Unknown: "unknown", protocol.Idle: "idle", protocol.AutoSelector: "idle", protocol.Armed: "recipe loaded",
 	protocol.Brewing: "brewing", protocol.Paused: "paused", protocol.Done: "coffee ready", protocol.Error: "problem",
 	protocol.Loading: "loading a recipe", protocol.AwaitingConfirm: "about to brew", protocol.SavingPresets: "saving the dials",
-	protocol.PresetsSaved: "dials saved",
+	protocol.PresetsSaved: "dials saved", protocol.Resting: "idle", protocol.Asleep: "asleep",
 }
 
 func (x look) view() statusOut {
+	x.link.Machine.State = x.link.Doing()
 	m := x.link.Machine
 	out := statusOut{
 		Link: linkNames[x.link.Link], MachineState: stateNames[m.State], StateInferred: x.link.StateInferred,
@@ -120,6 +124,9 @@ func (x look) view() statusOut {
 	default:
 		out.CanStartBrew = true
 		out.Message = "A brew can start now, once the person has confirmed that an empty cup is under the dripper and water is in the tank."
+		if m.State == protocol.Asleep {
+			out.Message += " The machine is asleep, and wakes when a brew starts."
+		}
 	}
 	return out
 }
@@ -162,7 +169,7 @@ func (x look) inTheWay() string {
 	switch {
 	case x.released || x.link.Link == link.Releasing:
 		return "The machine is released to the xBloom app. Only the owner can take it back, on the page; there is no tool for that."
-	case running && a.Kind == core.KindDial:
+	case x.writing || running && a.Kind == core.KindDial:
 		return "Recipes are being written to the dials. Look again in a few seconds."
 	}
 	switch x.link.Link {
@@ -202,7 +209,7 @@ func (x look) inTheWay() string {
 		return "The link dropped while the machine was brewing, so it may still be pouring. cancel_brew stops it, or the person stops it at the machine."
 	}
 	switch state {
-	case protocol.Idle, protocol.AutoSelector:
+	case protocol.Idle, protocol.AutoSelector, protocol.Resting, protocol.Asleep: // a brew wakes it
 	case protocol.Armed:
 		return "A recipe is loaded, and brews if somebody presses the button on the machine. cancel_brew clears it."
 	case protocol.Loading:
@@ -219,6 +226,8 @@ func (x look) inTheWay() string {
 		return "The link dropped during the last brew, so the machine has to rest for half a minute first. Look again then."
 	case running:
 		return "The machine says that it rests, but too soon for a finished brew: it may still be brewing. Wait half a minute, or call cancel_brew."
+	case x.loaded && state == protocol.Asleep: // it may not answer a cancel
+		return "The last recipe may still be loaded or about to start. cancel_brew clears it, but the machine is asleep: if that doesn't work, the person has to wake it first."
 	case x.loaded:
 		return "The last recipe may still be loaded or about to start. cancel_brew clears it."
 	}

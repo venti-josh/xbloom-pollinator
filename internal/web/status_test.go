@@ -16,13 +16,14 @@ func TestStatusWords(t *testing.T) {
 		return link.Status{Link: l, Machine: protocol.Event{State: m}, Since: now.Add(-time.Minute)}
 	}
 	with := func(st link.Status, change func(*link.Status)) link.Status { change(&st); return st }
+	rested := func(s *link.Status) { s.RestedFrom = protocol.AutoSelector }
 	ended := func(o core.Outcome, ago time.Duration) core.Activity {
 		return core.Activity{Kind: core.KindBrew, RecipeName: "V60", Author: "owner", Started: now.Add(-ago - time.Minute), Ended: now.Add(-ago), Outcome: o, Detail: "Why."}
 	}
 	// Where a brew can be confirmed, and where it is offered.
 	offers := map[string]string{
 		"inferred": "ready free", "link lost and back at rest": "ready free", "old news": "ready free", "done, cup lifted": "ready free",
-		"done": "free", "bluetooth is stuck": "free", "released yesterday without an end": "free", "the machine is not let go of": "free",
+		"resting": "ready free", "asleep": "ready free", "done": "free", "bluetooth is stuck": "free", "released yesterday without an end": "free", "the machine is not let go of": "free",
 	}
 	for name, c := range map[string]struct {
 		x    snapshot
@@ -47,6 +48,22 @@ func TestStatusWords(t *testing.T) {
 		"inferred": {
 			snapshot{link: with(at(link.Connected, protocol.Idle), func(s *link.Status) { s.StateInferred = true })},
 			Status{Line: "Connected", Headline: "Probably ready to brew", Detail: "The machine hasn’t said so itself. Look at it to be sure.", Inferred: true, Cancel: true, Release: true},
+		},
+		"resting": {
+			snapshot{link: with(at(link.Connected, protocol.Resting), rested)},
+			Status{Line: "Connected", Headline: "Ready to brew", Release: true},
+		},
+		"asleep": {
+			snapshot{link: with(at(link.Connected, protocol.Asleep), rested), activity: ended(core.Done, time.Second)},
+			Status{Line: "Connected", Headline: "Asleep", Detail: "It wakes when you brew.", Release: true},
+		},
+		"asleep, and may be loaded": {
+			snapshot{link: with(at(link.Connected, protocol.Asleep), rested), activity: ended(core.Unknown, 2*time.Hour), loaded: true},
+			Status{Line: "Connected", Headline: "A recipe may be loaded", Detail: "It could still start. Cancel it, or stop it at the machine.", Name: "V60", Cancel: true},
+		},
+		"woken for a brew": {
+			snapshot{link: with(at(link.Connected, protocol.Asleep), rested), starting: true},
+			Status{Line: "Connected", Headline: "Starting the brew", Detail: "This can take up to 40 seconds.", Cancel: true},
 		},
 		"brewed by an agent": {
 			snapshot{link: at(link.Connected, protocol.Brewing), activity: core.Activity{Kind: core.KindBrew, RecipeName: "V60", Author: "agent:helper", Started: now.Add(-time.Minute)}},

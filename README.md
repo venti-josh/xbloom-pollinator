@@ -106,7 +106,9 @@ ssh xbloom.local ./probe-pi status
 ssh -t xbloom.local ./probe-pi hold --for 10m
 ```
 
-`hold` stays connected and counts how often the link drops.
+`hold` stays connected and counts how often the link drops. If `scan` finds
+nothing on a new Pi, its Bluetooth may be switched off:
+`ssh -t xbloom.local sudo rfkill unblock bluetooth`.
 
 `probe` hides the machine's serial number and Bluetooth address, so you can show
 its output to others, unless you add `--show-private`.
@@ -275,6 +277,7 @@ notes: A little finer in winter.
 dose: 15        # grams, 1 to 18
 grind: 60       # 1 to 80, or 0 for coffee that is already ground
 rpm: 120        # 60 to 120, in steps of 10
+# cup: other    # for another cup than the Omni dripper; left out is omni
 pours:          # at least two
   - volume: 50  # ml
     temp: 92    # °C, 40 to 95
@@ -325,7 +328,8 @@ issue with the output of `probe`.
   `ssh -t xbloom.local sudo systemctl restart pollinator`.
 - **"Bluetooth is stuck".** The program ends and starts again by itself. If it
   happens over and over, restart the Pi with `ssh -t xbloom.local sudo reboot`.
-- **The Pi has no Bluetooth.** `ssh xbloom.local bluetoothctl show` should say
+- **The Pi has no Bluetooth.** A new Raspberry Pi OS can come with it switched off;
+  the install script switches it on. `ssh xbloom.local bluetoothctl show` should say
   "Powered: yes". If it says "no", run
   `ssh -t xbloom.local sudo rfkill unblock bluetooth` and then
   `ssh xbloom.local bluetoothctl power on`. If it finds no controller, restart the
@@ -366,13 +370,17 @@ Tried on one xBloom Studio with firmware `V12.0D.500`, **from a Mac**, with
 - loaded a recipe and cancelled it, without brewing;
 - held the link for two and a half minutes.
 
+**From a Raspberry Pi Zero W**, also with `probe`: all of the above, holding the
+link for an hour without a drop, and waking the machine after it had fallen
+asleep.
+
 Not tried on a real machine:
 
 - **a brew**, whether started from the page or by an agent, and cancelling one
   that pours;
 - **writing the dials**;
-- **anything on a Raspberry Pi**: Bluetooth, the service, the install script,
-  memory use, and how it holds up over days;
+- **the service on a Raspberry Pi**: the install script, the page, memory use, and
+  how it holds up over days;
 - giving the machine to the xBloom app and taking it back.
 
 These parts have been tested only against a pretend machine, which is written

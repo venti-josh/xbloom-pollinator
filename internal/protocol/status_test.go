@@ -18,7 +18,7 @@ func weight(cmd uint16, v float32) []byte {
 func TestParseNotificationStates(t *testing.T) {
 	// docs/protocol.md, "Machine states".
 	states := map[byte]State{
-		0x01: Idle, 0x0C: Error, 0x0F: Error, 0x10: Brewing, 0x1D: Loading, 0x1E: AwaitingConfirm,
+		0x01: Idle, 0x0A: Resting, 0x0C: Error, 0x0F: Error, 0x10: Brewing, 0x1D: Loading, 0x1E: AwaitingConfirm,
 		0x1F: Armed, 0x22: Brewing, 0x23: Brewing, 0x24: Done, 0x25: PresetsSaved, 0x3B: Brewing,
 		0x41: AutoSelector, 0x43: SavingPresets,
 	}
@@ -76,6 +76,25 @@ func TestParseNotificationWeights(t *testing.T) {
 	} {
 		if e, ok := ParseNotification(b); ok {
 			t.Errorf("%s was not dropped: %+v", name, e)
+		}
+	}
+}
+
+// Frames measured on firmware V12.0D.500. They carry no state code.
+func TestParseNotificationSleep(t *testing.T) {
+	for h, want := range map[string]Event{
+		"580207491f0c000000c147b4": {Kind: KindState, Cmd: 0x1F49, HasState: true, State: Asleep},
+		"5802074b1f0c000000c1fc83": {Kind: KindState, Cmd: 0x1F4B, HasState: true, State: Resting},
+	} {
+		if e, ok := ParseNotification(unhex(t, h)); !ok || e != want {
+			t.Errorf("%s = %+v, %v, want %+v", h, e, ok, want)
+		}
+	}
+	for _, cmd := range []uint16{0x1F49, 0x1F4B} {
+		for _, payload := range [][]byte{{}, {0xC1, 1}, {0xC2}} {
+			if e, ok := ParseNotification(notify(cmd, payload...)); !ok || e != (Event{Cmd: cmd}) {
+				t.Errorf("%#04x with % x = %+v, %v", cmd, payload, e, ok)
+			}
 		}
 	}
 }
@@ -209,6 +228,7 @@ func TestParseNotificationStatusAck(t *testing.T) {
 		{"captured at rest", unhex(t, "580207561f1c000000c1000000000000000000000000001000410373"), carrying(0x41, AutoSelector, 0)},
 		{"captured in 0x1D", unhex(t, "580207561f1c000000c10000000000000000000000000010001deaeb"), carrying(0x1D, Loading, 0)},
 		{"captured armed", unhex(t, "580207561f1c000000c10000000000000000000000000010001ff8c8"), carrying(0x1F, Armed, 0)},
+		{"resting", with(16, 0x0A), carrying(0x0A, Resting, 0)},
 		{"refused", with(16, 0x0C), carrying(0x0C, Error, 0x0C)},
 		{"unknown state", with(16, 0x77), carrying(0x77, Unknown, 0)},
 		{"zero", with(16, 0), plain},

@@ -10,6 +10,22 @@ const (
 	Center = "center"
 )
 
+// Cup types, of which the machine's dials keep one. A Recipe holds the Omni
+// dripper as "": CupType gives that form.
+const (
+	Omni     = "omni"
+	OtherCup = "other"
+)
+
+// CupType returns a cup type in the one form a Recipe holds it, "" for Omni, so
+// that two recipes never differ only in how they name it.
+func CupType(cup string) string {
+	if cup == Omni {
+		return ""
+	}
+	return cup
+}
+
 // Pour is one pour of water. The YAML keys are the names the xBloom app uses.
 type Pour struct {
 	VolumeML int     `yaml:"volume"`
@@ -33,5 +49,6 @@ type Recipe struct {
 	// RPM is the rotation speed. The machine takes one for the whole recipe,
 	// carried on the first pour.
 	RPM   int    `yaml:"rpm"`
+	Cup   string `yaml:"cup,omitempty" json:",omitempty"` // "" (Omni) or OtherCup
 	Pours []Pour `yaml:"pours"`
 }

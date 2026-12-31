@@ -36,7 +36,9 @@ type doubt struct {
 //     does not count, so it comes after the last load, commit or cancel. If the
 //     machine was seen brewing since, the rest must hold for 30 seconds, as for
 //     an activity. That time may run during a Cancel, but not end there: if the
-//     Cancel fails, it counts just after it.
+//     Cancel fails, it counts just after it. Going to rest or to sleep is a
+//     resting state only for a machine that was seen brewing since: one with a
+//     recipe loaded might do that too.
 //
 // The state from before never clears it, nor does time. A lost link leaves it
 // set until the machine reports one of these states on the new connection. A
@@ -241,9 +243,10 @@ func (s *Service) watchLoaded(d *doubt, last link.Status, known bool, updates <-
 				if !st.StateInferred {
 					clear()
 				}
-			case protocol.Idle, protocol.AutoSelector:
+			case protocol.Idle, protocol.AutoSelector, protocol.Resting, protocol.Asleep:
 				if !brewed {
-					if !st.StateInferred {
+					// Whether an armed machine can go to rest is not known.
+					if !st.StateInferred && !sleeps(state) {
 						clear()
 					}
 					continue
