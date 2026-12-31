@@ -227,6 +227,7 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
 .pours thead [colspan="2"] { text-align: center; }
 .pours thead tr:last-child th { text-align: right; padding-left: 12px; }
 .pours thead :is(tr:last-child th, [rowspan]) { padding-bottom: 6px; }
+.pours thead tr:only-child th:first-child { padding-left: 0; text-align: left; }
 .pours :is(tbody tr, tfoot) { border-top: 1px solid var(--edge); }
 .pours tbody th { color: var(--quiet); }
 .pours tfoot { border-bottom: 1px solid var(--edge); }
