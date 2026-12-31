@@ -46,74 +46,35 @@ func rowOf(r recipe.Recipe) row {
 	return row{ID: r.ID, Name: name, Dose: strconv.FormatFloat(r.DoseG, 'f', -1, 64) + " g", Water: strconv.Itoa(water(r)) + " ml", Grind: grind, GrindSize: size}
 }
 
-type slotView struct {
-	Letter, Field         string // "A", "a"
-	Known                 bool
-	Row                   row
-	Note                  string
-	Brew, Update, Deleted bool
-	Chosen                string // in the form, after a refusal
-}
-
-type hourChoice struct {
-	Hours    int
-	Text     string
-	Selected bool
+// listed is a recipe in the one list on the first page, with the dials it is on.
+type listed struct {
+	row
+	Dials  []string // the letters
+	Note   string
+	Update []string // the fields of the dials that have an older version
+	Gone   bool     // it is deleted, and still on a dial
 }
 
 type homeView struct {
 	Problem    string
-	Slots      []slotView
+	Rows       []listed
 	Stale      bool
 	AllKnown   bool
-	NoneKnown  bool
-	Choosing   bool // the form is open
-	Recipes    []row
+	Unknown    string // the dials of which it is not known what they have
+	Choosable  bool   // there are recipes for the dials
 	Deleted    []deletedView
 	Unreadable bool
-	Agents     bool
-	Hours      []hourChoice
 }
 
 type deletedView struct{ ID, Name, When string }
 
-func (s *server) home(w http.ResponseWriter, r *http.Request) {
-	status := s.look().view()
-	b := homeView{AllKnown: true, NoneKnown: true}
-	if err := s.svc.Problem(); err != nil {
-		b.Problem = err.Error()
-	}
-
-	query := r.URL.Query()
-	d := s.svc.Dial()
-	b.Stale = d.Stale
-	for i, slot := range d.Slots {
-		letter := core.Slot(i).String()
-		v := slotView{Letter: letter, Field: strings.ToLower(letter), Known: slot.Known}
-		v.Chosen = query.Get(v.Field)
-		b.Choosing = b.Choosing || v.Chosen != ""
-		b.AllKnown, b.NoneKnown = b.AllKnown && slot.Known, b.NoneKnown && !slot.Known
-		if slot.Known {
-			v.Row = rowOf(*slot.Snapshot)
-			switch slot.Library {
-			case core.LibrarySame:
-				v.Brew = true
-			case core.LibraryEdited:
-				v.Note, v.Update = "Edited since. This dial has the older version.", true
-			case core.LibraryDeleted:
-				v.Note, v.Deleted = "Deleted from your recipes.", true
-			case core.LibraryUnreadable:
-				v.Note = "Its file can’t be read now."
-			}
-		}
-		b.Slots = append(b.Slots, v)
-	}
-
+// rows are the recipes of the library.
+func (s *server) rows() ([]row, error) {
 	entries, err := s.lib.List()
 	if err != nil {
 		slog.Error("could not read the recipes", "error", err)
-		b.Unreadable = true
 	}
+	var out []row
 	for _, e := range entries {
 		v := rowOf(e.Recipe)
 		switch {
@@ -122,38 +83,88 @@ func (s *server) home(w http.ResponseWriter, r *http.Request) {
 		case len(e.Problems) > 0:
 			v.Trouble = "Needs fixing"
 		}
-		b.Recipes = append(b.Recipes, v)
+		out = append(out, v)
 	}
-	for _, d := range s.bin.look(s.lib.Deleted) {
-		// The list can be a little old, and a dial offers its own.
-		listed := slices.ContainsFunc(b.Recipes, func(v row) bool { return v.ID == d.ID }) ||
-			slices.ContainsFunc(b.Slots, func(v slotView) bool { return v.Deleted && v.Row.ID == d.ID })
-		if !listed {
-			name := d.Name
-			if name == "" {
-				name = d.ID
+	return out, err
+}
+
+func (s *server) home(w http.ResponseWriter, r *http.Request) {
+	status := s.look().view()
+	b := homeView{AllKnown: true}
+	if err := s.svc.Problem(); err != nil {
+		b.Problem = err.Error()
+	}
+	recipes, err := s.rows()
+	b.Unreadable = err != nil
+	b.Choosable = slices.ContainsFunc(recipes, func(v row) bool { return v.Trouble == "" })
+
+	// The dials' recipes come first, in the order of the dials, and each once.
+	d := s.svc.Dial()
+	b.Stale = d.Stale
+	var unknown []string
+	older := map[string][]string{} // the dials, by the ID of their recipe
+	for i, slot := range d.Slots {
+		letter := core.Slot(i).String()
+		if !slot.Known {
+			b.AllKnown = false
+			unknown = append(unknown, letter)
+			continue
+		}
+		v := rowOf(*slot.Snapshot)
+		gone := slot.Library == core.LibraryDeleted
+		at := slices.IndexFunc(b.Rows, func(l listed) bool { return l.ID == v.ID })
+		if at < 0 {
+			at = len(b.Rows)
+			if in := slices.IndexFunc(recipes, func(r row) bool { return r.ID == v.ID }); in >= 0 && !gone {
+				v = recipes[in]
+				recipes = slices.Delete(recipes, in, in+1)
 			}
-			b.Deleted = append(b.Deleted, deletedView{d.ID, name, clock(d.When, s.now())})
+			b.Rows = append(b.Rows, listed{row: v, Gone: gone})
+		}
+		l := &b.Rows[at]
+		l.Dials = append(l.Dials, letter)
+		switch slot.Library {
+		case core.LibraryEdited:
+			l.Update = append(l.Update, strings.ToLower(letter))
+			older[v.ID] = append(older[v.ID], letter)
+			l.Note = "Edited since. Dial " + and(older[v.ID]) + " has the older version."
+			if len(l.Update) > 1 {
+				l.Note = "Edited since. Dials " + and(older[v.ID]) + " have the older version."
+			}
+		case core.LibraryDeleted:
+			l.Note = "Deleted from your recipes."
+		case core.LibraryUnreadable:
+			if l.Trouble == "" {
+				l.Trouble = unreadable
+			}
 		}
 	}
-
-	settings := s.svc.Settings()
-	b.Agents = settings.AgentStartEnabled
-	hours, listed := []int{1, 2, 4, 8, 24, 0}, false
-	for _, h := range hours {
-		listed = listed || h == settings.ReleaseHours
+	switch b.Unknown = and(unknown); len(unknown) {
+	case 0:
+	case 1:
+		b.Unknown = "dial " + b.Unknown
+	default:
+		b.Unknown = "dials " + b.Unknown
 	}
-	if !listed {
-		hours = append(hours, settings.ReleaseHours)
+	for _, v := range recipes {
+		b.Rows = append(b.Rows, listed{row: v})
 	}
-	for _, h := range hours {
-		b.Hours = append(b.Hours, hourChoice{h, hourText(h), h == settings.ReleaseHours})
+	for _, d := range s.bin.look(s.lib.Deleted) {
+		// The list can be a little old, and a dial's recipe has its own button.
+		if slices.ContainsFunc(b.Rows, func(v listed) bool { return v.ID == d.ID }) {
+			continue
+		}
+		name := d.Name
+		if name == "" {
+			name = d.ID
+		}
+		b.Deleted = append(b.Deleted, deletedView{d.ID, name, clock(d.When, s.now())})
 	}
 
 	n := s.noticeOf(r)
 	// What is said elsewhere on the page is not said twice, and a dial with a
 	// deleted recipe has the button.
-	if slices.ContainsFunc(b.Slots, func(v slotView) bool { return v.Deleted && v.Row.ID == n.GetBack }) {
+	if slices.ContainsFunc(b.Rows, func(v listed) bool { return v.Gone && v.ID == n.GetBack }) {
 		n.GetBack = ""
 	}
 	if n.Text == b.Problem {
@@ -161,7 +172,72 @@ func (s *server) home(w http.ResponseWriter, r *http.Request) {
 	} else if status.Outcome != "" {
 		n.Text = strings.TrimSpace(strings.Replace(n.Text, status.Outcome, "", 1))
 	}
-	s.render(w, http.StatusOK, "home", page{Title: "xBloom", Notice: n, Status: status, Card: true, Body: b})
+	s.render(w, http.StatusOK, "home", page{Title: "xBloom", Notice: n, Status: status, Home: true, Card: true, Body: b})
+}
+
+// and joins letters as they are said: A, B and C.
+func and(letters []string) string {
+	last := len(letters) - 1
+	if last < 1 {
+		return strings.Join(letters, "")
+	}
+	return strings.Join(letters[:last], ", ") + " and " + letters[last]
+}
+
+type slotView struct {
+	Letter, Field string // "A", "a"
+	Known         bool
+	Row           row
+	Chosen        string // after a refusal
+}
+
+type dialsView struct {
+	Slots   []slotView
+	Recipes []row
+}
+
+// dials is where the recipes for all three are chosen.
+func (s *server) dials(w http.ResponseWriter, r *http.Request) {
+	var b dialsView
+	n := s.noticeOf(r)
+	var err error
+	if b.Recipes, err = s.rows(); err != nil && n.Text == "" {
+		n.Text = "The recipes can’t be read from the memory card."
+	}
+	for i, slot := range s.svc.Dial().Slots {
+		letter := core.Slot(i).String()
+		v := slotView{Letter: letter, Field: strings.ToLower(letter), Known: slot.Known}
+		v.Chosen = r.URL.Query().Get(v.Field)
+		if slot.Known {
+			v.Row = rowOf(*slot.Snapshot)
+		}
+		b.Slots = append(b.Slots, v)
+	}
+	s.render(w, http.StatusOK, "dials", page{Title: "Dials", Notice: n, Status: s.look().view(), Card: true, Body: b})
+}
+
+type hourChoice struct {
+	Hours    int
+	Text     string
+	Selected bool
+}
+
+type settingsView struct {
+	Agents bool
+	Hours  []hourChoice
+}
+
+func (s *server) showSettings(w http.ResponseWriter, r *http.Request) {
+	settings := s.svc.Settings()
+	b := settingsView{Agents: settings.AgentStartEnabled}
+	hours := []int{1, 2, 4, 8, 24, 0}
+	if !slices.Contains(hours, settings.ReleaseHours) {
+		hours = append(hours, settings.ReleaseHours)
+	}
+	for _, h := range hours {
+		b.Hours = append(b.Hours, hourChoice{h, hourText(h), h == settings.ReleaseHours})
+	}
+	s.render(w, http.StatusOK, "settings", page{Title: "Settings", Notice: s.noticeOf(r), Body: b})
 }
 
 func hourText(h int) string {
@@ -382,20 +458,20 @@ func (s *server) dial(w http.ResponseWriter, r *http.Request) {
 	err := during(&s.writing, func() error { return s.svc.PutOnDial(r.Context(), ids, owner) })
 	if unknown := (*core.SlotsUnknownError)(nil); errors.As(err, &unknown) {
 		chosen.Set("n", s.notices.put(notice{Text: err.Error()}))
-		send(w, r, "/?"+chosen.Encode())
+		send(w, r, "/dials?"+chosen.Encode())
 		return
 	}
-	s.outcome(w, r, err)
+	s.outcome(w, r, "/", err)
 }
 
-// outcome goes home, with what went wrong if anything did.
-func (s *server) outcome(w http.ResponseWriter, r *http.Request, err error) {
+// outcome goes on to a page, with what went wrong if anything did.
+func (s *server) outcome(w http.ResponseWriter, r *http.Request, to string, err error) {
 	if err != nil {
 		slog.Warn("the page could not do what was asked", "path", r.URL.Path, "reason", err)
-		s.tell(w, r, "/", notice{Text: err.Error()})
+		s.tell(w, r, to, notice{Text: err.Error()})
 		return
 	}
-	send(w, r, "/")
+	send(w, r, to)
 }
 
 func (s *server) release(w http.ResponseWriter, r *http.Request) {
@@ -403,7 +479,7 @@ func (s *server) release(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		s.awaitRelease(r)
 	}
-	s.outcome(w, r, err)
+	s.outcome(w, r, "/", err)
 }
 
 // awaitRelease gives the link a second to be let go, so that the next page does
@@ -433,7 +509,7 @@ func (s *server) acquire(w http.ResponseWriter, r *http.Request) {
 		send(w, r, recipePath(id)+"/brew")
 		return
 	}
-	s.outcome(w, r, err)
+	s.outcome(w, r, "/", err)
 }
 
 // settings changes the ones that are given and leaves the others.
@@ -454,5 +530,5 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 		}
 		next.ReleaseHours = n
 	}
-	s.outcome(w, r, s.svc.SetSettings(next))
+	s.outcome(w, r, "/settings", s.svc.SetSettings(next))
 }

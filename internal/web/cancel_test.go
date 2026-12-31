@@ -29,7 +29,7 @@ func (r *rig) wantCancel(page string, want bool) {
 
 // everyPage is one of each kind.
 var everyPage = map[string]int{
-	"/": 200, "/recipes/one/brew": 200, "/recipes/one": 200, "/recipes/new": 200, "/recipes/one/history": 200,
+	"/": 200, "/recipes/one/brew": 200, "/recipes/one": 200, "/recipes/new": 200, "/dials": 200, "/settings": 200, "/recipes/one/history": 200,
 	"/recipes/bad": 200, "/recipes/none": 404, "/nothing": 404,
 }
 
@@ -220,7 +220,7 @@ func TestConfirmWhenTheMachineCannot(t *testing.T) {
 		r.post("/brew", r.consent("one"))
 		page = r.get("/recipes/one/brew")
 		r.wantWords(page, "Brewing", "one")
-		if asks(r, page) || strings.Contains(page, `class="facts"`) {
+		if asks(r, page) || strings.Contains(page, `class="sums"`) {
 			r.Error("the question is still there during the brew")
 		}
 	})
@@ -341,16 +341,16 @@ func TestDialsAreOfferedWithBrew(t *testing.T) {
 	site(t, func(r *rig) {
 		r.putOnDial("one", "two", "three")
 		r.change("two", 14)
-		if n := strings.Count(seen(r.get("/")), `action="/dial"`); n != 2 {
-			r.Errorf("at rest there are %d forms for the dials, want Update and Change the dials", n)
+		if n := strings.Count(seen(r.get("/")), `action="/dial"`); n != 1 {
+			r.Errorf("at rest there are %d forms for the dials, want Update", n)
 		}
-		if !strings.Contains(seen(r.get("/recipes/one")), `action="/dial"`) {
-			r.Error("the editor does not offer the dials at rest")
+		if !strings.Contains(seen(r.get("/dials")), `action="/dial"`) {
+			r.Error("the dials cannot be changed at rest")
 		}
 		r.post("/brew", r.consent("one"))
-		for _, path := range []string{"/", "/recipes/one"} {
+		for _, path := range []string{"/", "/dials"} {
 			page := r.get(path)
-			r.wantNoWords(page, "Put on dial", "Change the dials", "Update")
+			r.wantNoWords(page, "Write all three", "Update")
 			if strings.Contains(seen(page), `action="/dial"`) {
 				r.Errorf("%s offers the dials during a brew", path)
 			}

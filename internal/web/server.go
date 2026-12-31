@@ -118,6 +118,8 @@ func New(svc *core.Service, lib *library.Library, owner *link.Owner, options ...
 	mux := http.NewServeMux()
 	for pattern, h := range map[string]http.HandlerFunc{
 		"GET /{$}":                   s.home,
+		"GET /dials":                 s.dials,
+		"GET /settings":              s.showSettings,
 		"GET /recipes/new":           s.newRecipe,
 		"GET /recipes/{id}":          s.editRecipe,
 		"GET /recipes/{id}/brew":     s.confirm,
@@ -218,6 +220,7 @@ type page struct {
 	Title   string
 	Notice  notice
 	Status  Status
+	Home    bool   // the page with the recipes, from which the settings are reached
 	Card    bool   // the page shows the status, and not only the bar with Cancel
 	Editing bool   // Cancel takes along what was typed
 	Asking  bool   // a brew can be sent from this page, so it has Cancel from the start

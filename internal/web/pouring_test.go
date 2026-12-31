@@ -140,8 +140,8 @@ func TestACancelThatOnlySeemsToHaveWorked(t *testing.T) {
 
 func TestTheAppMayKeepTheMachine(t *testing.T) {
 	site(t, func(r *rig) {
-		page := r.get("/")
-		r.wantWords(page, "Take the machine back after", "I say so")
+		page := r.get("/settings")
+		r.wantWords(page, "Take the machine back from the xBloom app after", "I say so")
 		r.wantNoWords(page, "never")
 	})
 }

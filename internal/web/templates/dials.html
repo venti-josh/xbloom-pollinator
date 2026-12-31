@@ -1,0 +1,15 @@
+{{define "dials"}}{{template "top" .}}<main class="narrow brief">
+<header class="bar">{{template "back"}}</header>
+{{template "status" .}}
+{{template "notice" .}}<h1>Dials</h1>
+{{with .Body}}<form method="post" action="/dial" data-wait="Writing the dials…" data-limit="60" class="choose" data-show="free"{{if not $.Status.Free}} hidden{{end}}>
+{{range $slot := .Slots}}<label><span class="letter">{{.Letter}}</span>
+<select name="{{.Field}}"{{if not .Known}} required{{end}}>
+<option value="">{{if .Known}}Keep {{.Row.Name}}{{else}}Choose a recipe{{end}}</option>
+{{range $.Body.Recipes}}{{if not .Trouble}}<option value="{{.ID}}"{{if eq .ID $slot.Chosen}} selected{{end}}>{{.Name}}</option>
+{{end}}{{end}}</select></label>
+{{end}}<button class="primary">Write all three</button>
+<p class="quiet">The machine takes all three at once. Nothing is brewed.</p>
+</form>{{end}}
+</main>
+{{template "bottom" .}}{{end}}
