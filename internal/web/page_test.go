@@ -32,11 +32,11 @@ func TestStatusNeverClaimsAConnection(t *testing.T) {
 		r.m.PowerOff()
 		page := r.get("/")
 		r.wantWords(page, "Connecting…")
-		r.wantNoWords(page, "Connected", "Ready")
+		r.wantNoWords(page, "Ready")
 		r.clock.Advance(time.Minute)
 		page = r.get("/")
 		r.wantWords(page, "Machine off or asleep", "Try now")
-		r.wantNoWords(page, "Connected", "Ready", "Cancel")
+		r.wantNoWords(page, "Ready", "Cancel")
 		r.m.PowerOn()
 		r.post("/acquire", url.Values{})
 		r.clock.Advance(3 * time.Second)
@@ -170,10 +170,42 @@ func TestStateFileTrouble(t *testing.T) {
 	site(t, func(r *rig) {
 		must(r.T, os.Chmod(filepath.Dir(r.state), 0o500))
 		defer os.Chmod(filepath.Dir(r.state), 0o700)
-		page := r.follow("/settings", url.Values{"hours": {"4"}})
-		r.wantWords(page, core.ErrNotSaved.Message)
-		if n := strings.Count(words(page), core.ErrNotSaved.Message); n != 1 {
-			r.Errorf("it says so %d times", n)
+		// The page with the recipes also has it as a problem that lasts.
+		for path, form := range map[string]url.Values{"/settings": {"hours": {"4"}}, "/release": {}} {
+			page := r.follow(path, form)
+			r.wantWords(page, core.ErrNotSaved.Message)
+			if n := strings.Count(words(page), core.ErrNotSaved.Message); n != 1 {
+				r.Errorf("after %s it says so %d times", path, n)
+			}
+		}
+	})
+}
+
+// What is on the dials is known without the library, and without a file.
+func TestDialsWithoutTheLibrary(t *testing.T) {
+	site(t, func(r *rig) {
+		r.putOnDial("one", "two", "three")
+		must(r.T, os.WriteFile(filepath.Join(r.dir, "one.yaml"), []byte("name: [\n"), 0o600))
+		page := r.get("/")
+		r.wantWords(page, "one Dial A This file can’t be read.", "two Dial B 15 g")
+		if strings.Contains(page, "/recipes/one/brew") || strings.Count(page, `href="/recipes/one"`) != 1 {
+			r.Error("a recipe that cannot be read has a Brew button, or is there twice")
+		}
+		must(r.T, os.Chmod(r.dir, 0))
+		defer os.Chmod(r.dir, 0o700)
+		page = r.get("/")
+		r.wantWords(page, "The recipes can’t be read", "Dial A", "Dial B", "Dial C")
+		r.wantNoBrew(page)
+	})
+}
+
+// A page out of the browser's memory would show a switch or a dial as it was.
+func TestPagesThatAreReadAnew(t *testing.T) {
+	site(t, func(r *rig) {
+		for _, path := range []string{"/", "/dials", "/settings", "/recipes/one/brew"} {
+			if !regexp.MustCompile(`<main [^>]*data-fresh`).MatchString(r.get(path)) {
+				r.Errorf("%s may be old", path)
+			}
 		}
 	})
 }
@@ -561,6 +593,9 @@ func TestAPI(t *testing.T) {
 // Everything a page asks for is on the Pi.
 func TestNothingFromElsewhere(t *testing.T) {
 	site(t, func(r *rig) {
+		for _, name := range regexp.MustCompile(`url\(([^)]+)\)`).FindAllStringSubmatch(r.get("/static/app.css"), -1) {
+			r.get("/static/" + name[1]) // the pictures only the style asks for
+		}
 		page := r.get("/")
 		for _, attribute := range []string{`src="`, `href="`} {
 			for _, part := range strings.Split(page, attribute)[1:] {

@@ -76,8 +76,9 @@ button:disabled { cursor: default; }
 .does { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .does .plain { padding: 0 10px; font-size: 15px; }
 .does:not(:has(> :not([hidden]))), .brief .does:not(:has(> :not([hidden], [data-show=release]))) { display: none; }
-.gear { order: 1; align-self: flex-start; flex: none; width: 44px; height: 44px; margin-right: -12px; border-radius: 8px; background: var(--quiet); mask: url(gear.svg) center / 20px no-repeat; -webkit-mask: url(gear.svg) center / 20px no-repeat; }
-.gear:hover { background: var(--ink); }
+.gear { order: 1; align-self: flex-start; flex: none; display: grid; place-content: center; width: 44px; height: 44px; margin-right: -12px; border-radius: 8px; color: var(--quiet); }
+.gear::before { content: ""; width: 20px; height: 20px; background: currentColor; mask: url(gear.svg) center / contain no-repeat; -webkit-mask: url(gear.svg) center / contain no-repeat; }
+.gear:hover { color: var(--ink); }
 .failed { margin-top: 8px; }
 
 /* Cancel, at the bottom of whatever is on the screen. It is the last thing in the
@@ -91,7 +92,7 @@ button:disabled { cursor: default; }
 .stop .failed { margin: 0 0 8px; }
 /* Without the button, and as high as with it: 60px and the gap. */
 .stop:has(> form[hidden]) { padding-top: 44px; padding-bottom: calc(34px + max(12px, env(safe-area-inset-bottom))); text-align: center; }
-.cancelled { min-width: 168px; min-height: 44px; display: grid; place-content: center; font-weight: 600; background: var(--fill); border-radius: 8px; }
+.cancelled { min-height: 44px; display: grid; place-content: center; font-weight: 600; background: var(--fill); border-radius: 8px; }
 .heard { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 html:has(.stop:not([hidden])) { scroll-padding-bottom: 140px; }
 [data-unscripted] { visibility: hidden; animation: appear 0s .4s forwards; } /* script would have hidden it by then */
@@ -118,7 +119,7 @@ a.name::after { content: ""; position: absolute; inset: 0; }
 .what > .name { text-wrap: balance; }
 .note form { display: inline; }
 .inline, .inline:hover { min-height: 0; padding: 0; position: relative; background: none; color: var(--go); font-weight: 600; }
-.inline::before { content: ""; position: absolute; inset: -12px; }
+.inline::before { content: ""; position: absolute; inset: -6px -12px; }
 .trouble { color: var(--stop-text); }
 .numbers > span, .whole, .tabular b, .tabular { white-space: nowrap; }
 .what .tabular { white-space: normal; }
@@ -248,7 +249,11 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
   body { font-size: 15px; }
   main { padding-top: 16px; }
   .status { position: sticky; top: 0; z-index: 3; } /* with the Cancel in it */
-  .in-card .big { width: auto; min-width: 168px; min-height: 44px; font-size: inherit; }
+  /* Cancel stays where it is when there is something to say below it. */
+  .status { align-items: flex-start; }
+  .says, .does { min-height: 44px; align-content: center; }
+  .in-card { width: 240px; }
+  .in-card .big { min-height: 44px; font-size: inherit; }
   .stop.has-card { display: none; }
   .stop { grid-template-columns: minmax(0, 1fr) 280px; align-items: center; padding-inline: max(16px, 50vw - 384px); }
   .stop:has(> form[hidden]) { padding-block: 10px 12px; grid-template-rows: minmax(60px, auto); text-align: left; }
