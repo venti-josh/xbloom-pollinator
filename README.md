@@ -17,7 +17,7 @@ A small program for a Raspberry Pi that stays connected to an xBloom Studio
 coffee machine over Bluetooth. It gives you a page at `http://xbloom.local` for
 your phone or laptop.
 
-**It is new, and most of it has not met a real machine yet.** Please read
+**It is new, and parts of it have not met a real machine yet.** Please read
 [what has been tried](#what-has-been-tried-on-a-real-machine-and-what-hasnt)
 before you rely on it.
 
@@ -42,7 +42,8 @@ share link is imported.
 - An xBloom Studio. To check its firmware, see
   [Check the machine first](#check-the-machine-first).
 - A Raspberry Pi Zero W or WH, its power supply and a memory card. The program is
-  built for this model's old processor (ARMv6). It has not been tried on any Pi.
+  built for this model's old processor (ARMv6). It runs on a Zero W; no other
+  model has been tried.
 - A place for the Pi within a metre or two of the machine.
 - A Mac or Linux computer with [Go](https://go.dev/dl/) (the version in
   [go.mod](go.mod) or newer), git, ssh and curl.
@@ -390,13 +391,19 @@ Tried on one xBloom Studio with firmware `V12.0D.500`, **from a Mac**, with
 link for an hour without a drop, and waking the machine after it had fallen
 asleep.
 
+**The installed service on the Raspberry Pi Zero W**:
+
+- the install script, twice;
+- a restart of the Pi: the service came back and connected by itself;
+- one whole brew started from the page, from grinding to the lifted cup. The pours
+  were as in the recipe: [what was recorded](docs/protocol.md#a-whole-brew).
+
 Not tried on a real machine:
 
-- **a brew**, whether started from the page or by an agent, and cancelling one
-  that pours;
+- a brew started by an agent, and **cancelling a brew that grinds or pours**;
+- a link that drops during a brew;
 - **writing the dials**;
-- **the service on a Raspberry Pi**: the install script, the page, memory use, and
-  how it holds up over days;
+- how the service holds up over days, and its memory use;
 - giving the machine to the xBloom app and taking it back.
 
 These parts have been tested only against a pretend machine, which is written

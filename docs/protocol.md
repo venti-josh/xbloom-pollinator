@@ -264,12 +264,13 @@ The first data byte of a `0x1F57` notification. [B telemetry.py],
 | `0x1D` | receiving a recipe |
 | `0x1E` | committed, awaiting confirmation (about 99 s countdown) |
 | `0x1F` | armed: recipe loaded, waiting for approval |
-| `0x22` | starting: grinding, spinning up |
+| `0x22` | starting: grinding, spinning up. In [the brew we recorded](#a-whole-brew) also all of the pouring [M] |
 | `0x23` | brewing, mid-pour |
 | `0x24` | coffee ready (the beep), cup still on the scale |
 | `0x25` | presets saved |
 | `0x3B` | brewing |
 | `0x41` | brew complete, **and also** the Auto mode preset selector |
+| `0x42` | not known; seen once at rest in Auto mode, a minute before a recipe was loaded [M] |
 | `0x43` | saving presets; [B docs/REVERSE-ENGINEERING.md] instead calls it a brew record with live weights (the sources conflict) |
 
 - Normal brew: `01` → `1D` → `1F` → `1E` → `22` → `10`/`23`/`3B` → `24` → `01`.
@@ -285,6 +286,31 @@ The first data byte of a `0x1F57` notification. [B telemetry.py],
   `0x1D` is not a recipe being loaded. [M]
 - Connecting to a machine that had been left armed brought no state
   notification in the few seconds before we cancelled. [M]
+
+### A whole brew
+
+One brew of 17 g and 272 ml in four pours, started from our page in Auto mode, on
+`V12.0D.500` [M]. The machine was watched from the Pi that holds the link; the
+water is its own reading (20501 and 40523).
+
+| Time | State | What happened |
+|------|-------|---------------|
+| 0:00 | `0x1F` | armed |
+| 0:01 | `0x1E` | committed |
+| 0:03 | `0x22` | started; grinding, then all four pours |
+| 4:09 | `0x24` | coffee ready |
+| 4:30 | `0x41` | the cup was lifted |
+| 9:29 | `0x0A` | at rest, five minutes later |
+
+- **Neither `0x10`, `0x23` nor `0x3B` came.** From start to finish the state was
+  `0x22`, so on this firmware it says "brewing", not "about to".
+- In Auto mode the brew ended in `0x41`, not `0x01`.
+- The water stood still at 45, 122, 197 and 272 g: exactly the pours of 45, 77,
+  75 and 75 ml.
+- The pauses were 37, 15 and 14 s, where the recipe has 30, 15 and 15. The first
+  may be longer because the dripper is shaken after that pour; we did not check.
+- `0x24` came 57 s after the last water. The cup then held about 232 g.
+- The link held throughout. The longest time without any notification was 11 s.
 
 ### Left alone
 
