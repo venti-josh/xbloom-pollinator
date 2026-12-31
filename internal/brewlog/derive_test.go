@@ -82,6 +82,20 @@ func wantPours(t *testing.T, d Derived, want []step, grams, seconds float64) {
 	}
 }
 
+func TestDeriveFirstSeenInAPause(t *testing.T) {
+	var s Samples
+	for ms, g := int64(0), 45.0; ms < 40000; ms += 100 {
+		if ms >= 10000 && ms < 30000 {
+			g += 0.3
+		}
+		s.Water = append(s.Water, Reading{MS: ms, G: g})
+	}
+	d := Derive(s, true)
+	if len(d.Pours) != 1 || d.Pours[0].Partial || d.MissedG != 45 {
+		t.Errorf("derived = %+v", d)
+	}
+}
+
 func TestDeriveTellsPoursApart(t *testing.T) {
 	fine := weights(0.1, 33, 60, fourPours)
 	d := Derive(Samples{Water: fine, Cup: []Reading{{1000, 0}, {200000, 231}}}, false)

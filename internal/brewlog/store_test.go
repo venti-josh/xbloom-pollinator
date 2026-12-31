@@ -161,6 +161,14 @@ func TestStoreEndsWhatARestartCutOff(t *testing.T) {
 	if got.Outcome != Incomplete || got.Reason == "" || !got.Ended.Equal(began.Add(time.Minute)) || len(got.Derived.Pours) != 1 {
 		t.Errorf("%v %q, ended %v, %+v", got.Outcome, got.Reason, got.Ended, got.Derived)
 	}
+	list, _, err := s.List()
+	must(t, err)
+	if len(list) != 1 || list[0].Outcome != Incomplete || list[0].Derived.WaterG != got.Derived.WaterG {
+		t.Errorf("listed as %+v", list)
+	}
+	if _, err := s.SetVerdict(r.ID, nil, ptr(3)); err != nil {
+		t.Errorf("it can't be rated: %v", err)
+	}
 	if _, running := s.Running(); running {
 		t.Error("it is still running")
 	}
@@ -170,6 +178,34 @@ func TestStoreEndsWhatARestartCutOff(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// The end of a brew could not be saved, and the next one has begun.
+func TestStoreHasOneRunningBrew(t *testing.T) {
+	s := Open(t.TempDir())
+	first := example(began)
+	first.Outcome = Running
+	first = create(t, s, first)
+	s.Live(first)
+	second := example(began.Add(time.Hour))
+	second.Outcome = Running
+	second = create(t, s, second)
+	s.Live(second)
+	list, _, err := s.List()
+	must(t, err)
+	if len(list) != 2 || list[0].Outcome != Running || list[1].Outcome != Incomplete {
+		t.Errorf("list = %+v", list)
+	}
+}
+
+func TestStoreRefusesNumbersNoBrewHas(t *testing.T) {
+	s := Open(t.TempDir())
+	r := example(began)
+	r.Samples.Water = append(r.Samples.Water, Reading{MS: 1 << 60, G: 5})
+	r = create(t, s, r)
+	if _, err := s.Get(r.ID); !errors.Is(err, ErrUnreadable) {
+		t.Errorf("err = %v", err)
+	}
+}
 
 func TestStoreVerdict(t *testing.T) {
 	dir := t.TempDir()

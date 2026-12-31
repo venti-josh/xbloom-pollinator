@@ -2,12 +2,14 @@ package brewlog
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -57,45 +59,48 @@ type head struct {
 	err    error
 }
 
-// Open returns the store in dir. A record that was still running when the program
-// ended becomes an incomplete one. If the folder can't be used, Problem says so,
-// and each write tries again.
+// Open returns the store in dir. If the folder can't be used, Problem says so, and
+// each write tries again.
 func Open(dir string) *Store {
 	s := &Store{dir: dir, heads: map[string]head{}}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.problem = s.prepare(); s.problem != nil {
-		return s
-	}
-	names, err := s.names()
-	if err != nil {
-		s.failed(err)
-	}
-	for _, name := range names {
-		h, err := s.head(name)
-		if err != nil || h.Outcome != Running {
-			continue
-		}
-		r, err := s.read(h.ID)
-		if err != nil {
-			slog.Warn("could not read the brew that a restart cut off", "id", h.ID, "error", err)
-			continue
-		}
-		var last int64
-		for _, list := range [][]Reading{r.Samples.Water, r.Samples.Cup} {
-			if n := len(list); n > 0 {
-				last = max(last, list[n-1].MS)
-			}
-		}
-		if n := len(r.Samples.Events); n > 0 {
-			last = max(last, r.Samples.Events[n-1].MS)
-		}
-		r.Ended = r.Started.Add(time.Duration(last) * time.Millisecond)
-		r.Outcome, r.Reason = Incomplete, "The Pi’s program restarted during the brew."
-		r.Derived = Derive(r.Samples, r.Partway)
-		s.write(r) // Problem tells about an error
-	}
+	s.prepare() // Problem tells about an error
 	return s
+}
+
+// Warm reads what List needs of every record, so that the first List does not have
+// to. On a Pi with years of brews that takes a while, so it lets others in between.
+func (s *Store) Warm(ctx context.Context) {
+	names, _ := s.names()
+	for _, name := range names {
+		if ctx.Err() != nil {
+			return
+		}
+		s.mu.Lock()
+		s.head(name)
+		s.mu.Unlock()
+	}
+}
+
+// settle makes an incomplete record of one whose file says that it is running,
+// although it is not the one that is: the end of it was never saved.
+func (s *Store) settle(r *Record) {
+	if live := s.alive(); r.Outcome != Running || live != nil && live.ID == r.ID {
+		return
+	}
+	var last int64
+	for _, list := range [][]Reading{r.Samples.Water, r.Samples.Cup} {
+		if n := len(list); n > 0 {
+			last = max(last, list[n-1].MS)
+		}
+	}
+	if n := len(r.Samples.Events); n > 0 {
+		last = max(last, r.Samples.Events[n-1].MS)
+	}
+	r.Ended = r.Started.Add(time.Duration(last) * time.Millisecond)
+	r.Outcome, r.Reason = Incomplete, "The Pi stopped, or could not save, before the brew had ended."
+	r.Derived = Derive(r.Samples, r.Partway)
 }
 
 // prepare makes the folder and removes what a cut-off write left. It needs mu.
@@ -347,12 +352,25 @@ func (s *Store) read(id string) (Record, error) {
 	if err := json.Unmarshal(data, &r); err != nil {
 		return Record{}, fmt.Errorf("%w (%w)", ErrUnreadable, err)
 	}
-	return r, r.check(id)
+	if err := r.check(id); err != nil {
+		return Record{}, err
+	}
+	s.settle(&r)
+	return r, nil
 }
 
 func (r *Record) check(id string) error {
 	if r.Version < 1 || r.Version > Version || r.Started.IsZero() {
 		return fmt.Errorf("%w (version %d)", ErrUnreadable, r.Version)
+	}
+	// Numbers no brew has would make endless work of a chart.
+	const longest, heaviest = 24 * 60 * 60 * 1000, 100000
+	for _, list := range [][]Reading{r.Samples.Water, r.Samples.Cup} {
+		for _, v := range list {
+			if v.MS < 0 || v.MS > longest || math.Abs(v.G) > heaviest {
+				return fmt.Errorf("%w (a weight of %g g after %d ms)", ErrUnreadable, v.G, v.MS)
+			}
+		}
 	}
 	r.ID = id
 	return nil
@@ -369,6 +387,13 @@ func (s *Store) head(name string) (Record, error) {
 	if !ok || h.size != info.Size() || !h.when.Equal(info.ModTime()) {
 		h = head{size: info.Size(), when: info.ModTime()}
 		h.record, h.err = s.readHead(name)
+		if h.err == nil && h.record.Outcome == Running {
+			h.record, h.err = s.read(h.record.ID)
+			h.record.Samples = Samples{}
+			if h.record.Outcome == Running { // it is the live one, and will not be for ever
+				return h.record, h.err
+			}
+		}
 		s.heads[name] = h
 	}
 	return h.record, h.err

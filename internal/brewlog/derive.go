@@ -68,7 +68,7 @@ func Derive(s Samples, partway bool) Derived {
 		}
 		if g >= level+rise {
 			if early >= leastG || early > 0 && partway {
-				hidden(early, before.MS)
+				hidden(early, s.Water[0].MS) // all since then was seen
 			} else if early > 0 {
 				level = 0 // the beginning of this pour
 			}

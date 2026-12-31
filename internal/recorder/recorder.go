@@ -43,6 +43,7 @@ const (
 	whyPartway = "The brew was already running when the Pi first saw it."
 	whySilent  = "The machine stopped without saying that the coffee was ready."
 	whyLong    = "The machine never said that the brew had ended."
+	whyMissed  = "The Pi couldn’t keep up, and a part of the brew was not recorded."
 	whyBroken  = "Something went wrong on the Pi while this was recorded."
 )
 
@@ -56,11 +57,8 @@ func Run(ctx context.Context, svc *core.Service, owner *link.Owner, store *brewl
 		var timer link.Timer
 		var due <-chan time.Time
 		switch {
-		case r.now != nil:
+		case r.now != nil, r.unsaved != nil:
 			timer = clock.NewTimer(max(0, r.next.Sub(clock.Now())))
-			due = timer.C()
-		case r.unsaved != nil:
-			timer = clock.NewTimer(tryAgain)
 			due = timer.C()
 		}
 		open := true
@@ -89,10 +87,13 @@ func Run(ctx context.Context, svc *core.Service, owner *link.Owner, store *brewl
 		}
 		if !open {
 			r.guard(func() {
-				if r.now != nil {
-					r.end(brewlog.Incomplete, whyStopped, clock.Now())
-				} else {
+				switch b := r.now; {
+				case b == nil:
 					r.retry()
+				case !b.rested.IsZero():
+					r.end(brewlog.Incomplete, whyStopped, b.rested)
+				default:
+					r.end(brewlog.Incomplete, whyStopped, clock.Now())
 				}
 			})
 			return
@@ -107,8 +108,9 @@ type recorder struct {
 
 	stated  bool      // the machine has said its state on this connection
 	now     *brew     // the one that runs, or nil
-	next    time.Time // when to look at it
+	next    time.Time // when to look at it, or to save again
 	unsaved *brewlog.Record
+	used    time.Time // when the core's activity of the last record of one started
 }
 
 // brew is one that is being recorded.
@@ -117,7 +119,7 @@ type brew struct {
 	began    time.Time // Started, with the clock that nobody sets
 	activity time.Time // when the core's activity for it started, or zero
 	saved    time.Time
-	gap      bool // the link was lost for a while
+	gap      string // why a part of it was not heard, or ""
 
 	// Since when, or zero.
 	lost, rested, failed time.Time
@@ -144,11 +146,14 @@ func (b *brew) at(t time.Time) time.Time { return b.Started.Add(t.Sub(b.began)) 
 func (r *recorder) hear(h link.Heard) {
 	if h.Missed > 0 {
 		slog.Warn("the record of a brew has a gap", "missed", h.Missed)
+		if r.now != nil {
+			r.now.gap = whyMissed
+		}
 	}
 	if h.Lost {
 		r.stated = false
 		if b := r.now; b != nil && b.lost.IsZero() {
-			b.lost, b.gap = h.At, true
+			b.lost, b.gap = h.At, whyLost
 		}
 		return
 	}
@@ -192,9 +197,14 @@ func (r *recorder) begin(at time.Time, partway bool) {
 	if ok && a.Kind == core.KindBrew && a.Outcome == core.LinkLost {
 		_, ours = r.svc.MayBePouring() // the core lost sight of it before it began
 	}
+	// The core can take a brew at the machine for its own going on, but one that has
+	// a record is over.
+	ours = ours && !a.Started.Equal(r.used)
 	switch {
 	case ours:
+		r.used = a.Started
 		b.activity, b.By, b.Recipe, b.Revision = a.Started, a.Author, a.Recipe, a.Revision
+	case r.svc.MayBeLoaded(): // a dial, or what was sent and never confirmed
 	case partway: // somebody's
 		b.Dials = r.dials()
 	default:
@@ -302,15 +312,15 @@ func (r *recorder) over(held bool) bool {
 func (r *recorder) end(outcome brewlog.Outcome, reason string, at time.Time) {
 	b := r.now
 	r.now = nil
-	if reason == whySilent && b.gap {
-		reason = whyLost // it may have said so then
+	if reason == whySilent && b.gap != "" {
+		reason = b.gap // it may have said so then
 	}
 	if reason == "" {
 		switch {
 		case b.Partway:
 			reason = whyPartway
-		case b.gap:
-			reason = whyLost
+		default:
+			reason = b.gap
 		}
 		if reason != "" && outcome == brewlog.Finished {
 			outcome = brewlog.Incomplete
@@ -334,7 +344,12 @@ func (r *recorder) end(outcome brewlog.Outcome, reason string, at time.Time) {
 
 // retry saves a record that has ended.
 func (r *recorder) retry() {
-	if r.unsaved != nil && r.store.Put(*r.unsaved) == nil {
+	if r.unsaved == nil {
+		return
+	}
+	if r.store.Put(*r.unsaved) == nil {
 		r.unsaved = nil
+	} else {
+		r.next = r.clock.Now().Add(tryAgain)
 	}
 }

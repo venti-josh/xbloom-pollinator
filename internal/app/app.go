@@ -100,6 +100,7 @@ func Run(ctx context.Context, c Config, transport link.Transport) error {
 		defer close(recorded)
 		recorder.Run(recording, svc, owner, brews, c.Clock)
 	}()
+	go brews.Warm(stopping)
 	linkCtx, letGo := context.WithCancel(context.Background())
 	defer letGo()
 	linked := make(chan error, 1)

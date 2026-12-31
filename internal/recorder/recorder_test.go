@@ -444,8 +444,71 @@ func TestCardThatCannotBeWritten(t *testing.T) {
 			t.Errorf("link %v, problem %v", r.o.Status().Link, r.store.Problem())
 		}
 		must(t, os.Remove(r.dir))
-		r.clock.Advance(2 * time.Minute) // it tries again
+		r.idle(70) // it tries again, though the machine never stops weighing
 		r.wantOutcome(r.only(), brewlog.Finished)
+	})
+}
+
+// The core can't tell the second from the first going on.
+func TestDialRightAfterABrewWasStopped(t *testing.T) {
+	kitchen(t, func(r *rig) {
+		r.brew("owner")
+		r.idle(20)
+		r.pour(3, 8)
+		r.state(0x41)
+		r.idle(10)
+		r.atMachine()
+		r.all()
+		r.idle(1)
+		list, _, err := r.store.List()
+		must(t, err)
+		if len(list) != 2 {
+			t.Fatalf("%d records", len(list))
+		}
+		if b := list[1]; b.By != brewlog.Owner || b.Outcome != brewlog.Incomplete {
+			t.Errorf("the first = %+v", b)
+		}
+		if b := list[0]; b.By != brewlog.AtMachine || b.Recipe != nil {
+			t.Errorf("the second was begun by %q, with recipe %v", b.By, b.Recipe)
+		}
+	})
+}
+
+// It may be the recipe that was sent, or a dial.
+func TestBrewAfterAStartNobodyConfirmed(t *testing.T) {
+	kitchen(t, func(r *rig) {
+		r.m.Set(func(b *fakemachine.Behavior) { b.Mute = true })
+		token, err := r.svc.BrewToken("one")
+		must(t, err)
+		done := make(chan struct{})
+		go func() { err = r.svc.Brew(context.Background(), "one", token, true, "agent:x"); close(done) }()
+		r.until(done)
+		if err == nil || !r.svc.MayBeLoaded() {
+			t.Fatalf("not the case that is meant: %v, loaded %v", err, r.svc.MayBeLoaded())
+		}
+		r.m.Set(func(b *fakemachine.Behavior) { b.Mute = false })
+		r.atMachine()
+		r.all()
+		r.idle(1)
+		if b := r.only(); b.By != "" || b.Recipe != nil || len(b.Dials) != 0 {
+			t.Errorf("begun by %q, recipe %v, %d dials", b.By, b.Recipe, len(b.Dials))
+		}
+	})
+}
+
+func TestStoppedWhileItRests(t *testing.T) {
+	kitchen(t, func(r *rig) {
+		r.brew("owner")
+		r.idle(20)
+		r.pour(3, 10)
+		r.state(0x41)
+		r.idle(8)
+		r.end()
+		b := r.only()
+		r.wantOutcome(b, brewlog.Incomplete)
+		if took := b.Ended.Sub(b.Started).Seconds(); took > 32 {
+			t.Errorf("it took %.0f s, with the rest after it", took)
+		}
 	})
 }
 
