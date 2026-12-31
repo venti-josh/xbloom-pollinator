@@ -85,6 +85,10 @@ func (o *Owner) Run(ctx context.Context) error {
 			o.cut(c)
 		}
 		o.subscribers = nil
+		for c := range o.listeners {
+			close(c)
+		}
+		o.listeners = nil
 		close(o.stopped)
 	}()
 
@@ -372,6 +376,7 @@ func (r *runner) onDisconnected(err error) {
 // abandon forgets the connection and everything that was to be sent on it. The
 // status changes in one step, and before any Send returns.
 func (r *runner) abandon(next LinkState) {
+	r.tell(Heard{Lost: true})
 	r.update(func(s *Status) {
 		s.Link, s.Machine, s.StateInferred, s.RestedFrom, s.Note = next, protocol.Event{}, false, protocol.Unknown, r.note()
 	})
@@ -424,6 +429,11 @@ func (r *runner) hangUp(reason error) {
 func (r *runner) onPacket(b []byte) {
 	for _, frame := range protocol.Split(b) {
 		if e, ok := protocol.ParseNotification(frame); ok {
+			h := Heard{Event: e}
+			if e.Kind == protocol.KindOther {
+				h.Data = protocol.ShortData(frame)
+			}
+			r.tell(h)
 			r.onEvent(e)
 		}
 	}

@@ -3,6 +3,7 @@ package protocol
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"math"
 	"regexp"
 	"slices"
@@ -151,6 +152,20 @@ func ParseNotification(b []byte) (Event, bool) {
 		e.Kind, e.Firmware = KindMachineInfo, firmware(data)
 	}
 	return e, true
+}
+
+// maxShort is shorter than the machine's serial number, which has 13 bytes.
+const maxShort = 8
+
+// ShortData returns the data of a notification in hex, for a record of what this
+// project does not understand yet. It is "" for data that could hold the machine's
+// serial number: that of the machine information, and any that is long.
+func ShortData(b []byte) string {
+	f, err := Decode(b)
+	if err != nil || f.Type != TypeNotify || f.Cmd&0xFF == cmdMachineInfo&0xFF || len(f.Payload) < 2 || len(f.Payload) > 1+maxShort {
+		return ""
+	}
+	return hex.EncodeToString(f.Payload[1:])
 }
 
 func (e *Event) setState(raw byte) {
