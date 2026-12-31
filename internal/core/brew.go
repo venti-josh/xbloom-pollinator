@@ -43,7 +43,7 @@ func (s *Service) Brew(ctx context.Context, recipeID, token string, confirmed bo
 	defer s.end(o)
 	// All that reads the memory card comes before the look at the machine, so
 	// that nothing slow lies between that and the first frame.
-	r, err := s.recipe(recipeID)
+	r, revision, err := s.recipeAt(recipeID)
 	if err != nil {
 		return ErrRecipeChanged.because(err)
 	}
@@ -60,7 +60,7 @@ func (s *Service) Brew(ctx context.Context, recipeID, token string, confirmed bo
 	}
 
 	b := &brew{s: s, o: o, link: st, author: author}
-	b.activity, err = s.startActivity(o, Activity{Kind: KindBrew, RecipeID: r.ID, RecipeName: r.Name, Author: author})
+	b.activity, err = s.startActivity(o, Activity{Kind: KindBrew, RecipeID: r.ID, RecipeName: r.Name, Recipe: &r, Revision: revision, Author: author})
 	if err != nil {
 		return err
 	}
@@ -388,6 +388,9 @@ func (s *Service) Cancel(_ context.Context) error {
 	case err == nil && st.State == protocol.Error:
 		return ErrCancelUnconfirmed.saying("The cancel was sent, but the machine still reports a problem. " + complaint(st.ErrorCode))
 	case err == nil:
+		s.mu.Lock()
+		s.confirmed = s.clock.Now()
+		s.mu.Unlock()
 		return nil
 	case errors.Is(err, link.ErrNotConnected):
 		return ErrMachineOff.saying("Not connected to the machine. If it is brewing, stop it at the machine.").because(err)
