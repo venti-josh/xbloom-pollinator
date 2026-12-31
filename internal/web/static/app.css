@@ -228,6 +228,7 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
 .pours tbody th { color: var(--quiet); }
 .pours tfoot { border-bottom: 1px solid var(--edge); }
 .pours tfoot :is(th, td:not(.quiet)) { font-weight: 600; }
+.quiet + .pours { margin-top: 12px; }
 .pours + .quiet { margin-top: 8px; font-size: 14px; }
 .rows li:target { background: linear-gradient(var(--fill), var(--fill)) center / calc(100% + 24px) no-repeat; box-shadow: -12px 0 var(--fill), 12px 0 var(--fill); }
 

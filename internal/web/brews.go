@@ -303,7 +303,8 @@ func (v *brewView) pours(b brewlog.Record) {
 	if b.Derived.MissedG >= 1 {
 		v.Part = strings.TrimSpace(v.Part + " " + grams(b.Derived.MissedG) + " ran while the Pi heard nothing, and are only in the total.")
 	}
-	if v.Planned && !v.Running && len(found) != len(planned) {
+	whole := b.Outcome == brewlog.Finished || b.Outcome == brewlog.Incomplete // else there are fewer, and it is said why
+	if v.Planned && whole && len(found) != len(planned) {
 		v.Differ = fmt.Sprintf("The recipe has %s, and %d %s found. They may not line up.", count(len(planned), "pour"), len(found), map[bool]string{true: "was", false: "were"}[len(found) == 1])
 	}
 }
