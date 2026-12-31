@@ -91,11 +91,20 @@ func TestValidate(t *testing.T) {
 		{"ratio 25.5", func(r *Recipe) { r.DoseG, r.Pours = 10, []Pour{pours(1, 127)[0], pours(1, 128)[0]} }, nil},
 		{"ratio above 25.5", func(r *Recipe) { r.DoseG, r.Pours = 10, []Pour{pours(1, 128)[0], pours(1, 128)[0]} }, []string{"ratio"}},
 
-		{"one pour", func(r *Recipe) { r.Pours = r.Pours[:1] }, []string{"pours"}},
+		{"one pour", func(r *Recipe) { r.Pours = r.Pours[:1] }, nil},
 		{"two pours", func(r *Recipe) { r.Pours = r.Pours[:2] }, nil},
 		{"no pours", func(r *Recipe) { r.Pours = nil }, []string{"pours"}},
 		{"31 pours fill 248 bytes", func(r *Recipe) { r.DoseG, r.Pours = 18, pours(31, 10) }, nil},
 		{"32 pours need 256 bytes", func(r *Recipe) { r.DoseG, r.Pours = 18, pours(32, 10) }, []string{"pours"}},
+		{"31 pours and bypass need 256 bytes", func(r *Recipe) { r.DoseG, r.Pours, r.Bypass = 18, pours(31, 10), Bypass{5, 85} }, []string{"pours"}},
+
+		{"bypass 1 ml", func(r *Recipe) { r.Bypass = Bypass{1, 40} }, nil},
+		{"bypass 127 ml", func(r *Recipe) { r.Bypass = Bypass{127, 95} }, nil},
+		{"bypass 128 ml", func(r *Recipe) { r.Bypass = Bypass{128, 85} }, []string{"bypass.volume"}},
+		{"bypass without water", func(r *Recipe) { r.Bypass = Bypass{0, 85} }, []string{"bypass.volume"}},
+		{"bypass without temperature", func(r *Recipe) { r.Bypass = Bypass{5, 0} }, []string{"bypass.temp"}},
+		{"bypass too hot", func(r *Recipe) { r.Bypass = Bypass{5, 96} }, []string{"bypass.temp"}},
+		{"the ratio does not count bypass", func(r *Recipe) { r.Ratio, r.Bypass = 16, Bypass{100, 85} }, nil},
 
 		{"volume 1", func(r *Recipe) { r.Pours[1].VolumeML = 1 }, nil},
 		{"volume 0", func(r *Recipe) { r.Pours[1].VolumeML = 0 }, []string{"pours[1].volume"}},
@@ -113,6 +122,8 @@ func TestValidate(t *testing.T) {
 		{"unknown pattern", func(r *Recipe) { r.Pours[1].Pattern = "zigzag" }, []string{"pours[1].pattern"}},
 		{"no pattern", func(r *Recipe) { r.Pours[1].Pattern = "" }, []string{"pours[1].pattern"}},
 		{"agitate ring", func(r *Recipe) { r.Pours[0].Pattern = Ring }, []string{"pours[0].agitate"}},
+		{"agitate before", func(r *Recipe) { r.Pours[1].AgitateBefore = true }, nil},
+		{"agitate before a ring", func(r *Recipe) { r.Pours[1].Pattern, r.Pours[1].AgitateBefore = Ring, true }, []string{"pours[1].agitate"}},
 		{"agitate center", func(r *Recipe) { r.Pours[0].Pattern = Center }, []string{"pours[0].agitate"}},
 
 		{"pause 0", func(r *Recipe) { r.Pours[3].PauseS = 0 }, nil},
@@ -279,7 +290,7 @@ func TestParseAbsentKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"name", "dose", "rpm", "pours[0].volume", "pours[0].temp", "pours[0].pattern", "pours[0].flow", "pours"}
+	want := []string{"name", "dose", "rpm", "pours[0].volume", "pours[0].temp", "pours[0].pattern", "pours[0].flow"}
 	if got := fields(r.Validate()); !slices.Equal(got, want) {
 		t.Errorf("fields = %v, want %v", got, want)
 	}
@@ -427,5 +438,51 @@ func TestCup(t *testing.T) {
 	other.Cup = "Paper"
 	if p := other.Validate(); len(p) != 1 || p[0] != (FieldError{"cup", "Cup must be omni or other."}) {
 		t.Errorf("problems = %+v", p)
+	}
+}
+
+// What was added later is written only where it is used, so that a file from
+// before stays byte for byte what it was.
+func TestShakeBeforeAndBypassInYAML(t *testing.T) {
+	if plain := string(example().YAML()); strings.Contains(plain, "before") || strings.Contains(plain, "bypass") {
+		t.Errorf("an ordinary recipe has them:\n%s", plain)
+	}
+	r := example()
+	r.Pours = r.Pours[:1]
+	r.Pours[0].AgitateBefore, r.Bypass = true, Bypass{5, 85}
+	text := string(r.YAML())
+	for _, want := range []string{"    agitate_before: true\n", "bypass:\n  volume: 5\n  temp: 85\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %q in\n%s", want, text)
+		}
+	}
+	if got, err := Parse([]byte(text)); err != nil || !reflect.DeepEqual(got, r) {
+		t.Errorf("read back as %+v, %v", got, err)
+	}
+	_, err := Parse([]byte("grind: 0\nbypass: 5\n"))
+	if err == nil || !strings.Contains(err.Error(), "is not a volume and a temp") {
+		t.Errorf("error = %v", err)
+	}
+	if _, err := Parse([]byte("grind: 0\nbypass: {volume: 5.5, temp: 85}\n")); err == nil {
+		t.Error("a fraction was taken")
+	}
+}
+
+func TestNoBrew(t *testing.T) {
+	for name, c := range map[string]struct {
+		edit func(*Recipe)
+		why  string
+	}{
+		"example":   {func(*Recipe) {}, ""},
+		"two pours": {func(r *Recipe) { r.Pours = r.Pours[:2] }, ""},
+		"before":    {func(r *Recipe) { r.Pours[0].AgitateBefore = true }, ""},
+		"bypass":    {func(r *Recipe) { r.Bypass = Bypass{5, 85} }, "bypass water"},
+		"one pour":  {func(r *Recipe) { r.Pours = r.Pours[:1] }, "single pour"},
+	} {
+		r := example()
+		c.edit(&r)
+		if got := r.NoBrew(); (got == "") != (c.why == "") || !strings.Contains(got, c.why) {
+			t.Errorf("%s: %q", name, got)
+		}
 	}
 }

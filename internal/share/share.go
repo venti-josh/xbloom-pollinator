@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -235,7 +236,7 @@ func read(body []byte) (recipe.Recipe, []Note, error) {
 	}
 
 	total, spiral := 0.0, false
-	var boiling, room, shaken []int              // the pours
+	var boiling, room []int                      // the pours
 	r.Pours = make([]recipe.Pour, 0, len(pours)) // not nil, as read back from YAML
 	for i, p := range pours {
 		pour = i + 1
@@ -277,10 +278,10 @@ func read(body []byte) (recipe.Recipe, []Note, error) {
 		}
 		switch p["isEnableVibrationBefore"] {
 		case 1.0:
-			shaken = append(shaken, i+1)
+			out.AgitateBefore = true
 		case 2.0:
 		default:
-			note("xBloom didn't say whether to agitate before pour %d. It is left out here.", i+1)
+			note("xBloom didn't say whether to agitate before pour %d. It is off here.", i+1)
 		}
 		r.Pours = append(r.Pours, out)
 	}
@@ -295,6 +296,12 @@ func read(body []byte) (recipe.Recipe, []Note, error) {
 	case 1.0:
 		ml, _ := number(vo, "bypassVolume", "bypass volume")
 		temp, _ := number(vo, "bypassTemp", "bypass temperature")
+		r.Bypass = recipe.Bypass{VolumeML: int(ml), TempC: int(temp)}
+		wrong := func(e recipe.FieldError) bool { return strings.HasPrefix(e.Field, "bypass.") }
+		if ml == math.Trunc(ml) && temp == math.Trunc(temp) && r.Bypass != (recipe.Bypass{}) && !slices.ContainsFunc(r.Validate(), wrong) {
+			break
+		}
+		r.Bypass = recipe.Bypass{}
 		differs("xBloom's version adds %g ml of bypass water at %g °C, not included here.", ml, temp)
 	default:
 		note("xBloom didn't say whether this recipe adds bypass water. None is added here.")
@@ -305,9 +312,6 @@ func read(body []byte) (recipe.Recipe, []Note, error) {
 	}
 	if room != nil {
 		differs("xBloom's version uses water at room temperature for %s, which can't be set here.", which(room))
-	}
-	if shaken != nil {
-		differs("xBloom's version agitates before %s, not included here.", which(shaken))
 	}
 
 	// Ratio stays unset: the pours and dose decide what is brewed.

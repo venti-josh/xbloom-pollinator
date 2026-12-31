@@ -30,7 +30,7 @@ const (
 	minVolume, maxVolume = 1, 4000
 	minTemp, maxTemp     = 40, 95
 	maxPause             = 255
-	minPours             = 2
+	maxBypass            = 127 // one segment; more has not been seen on a dial
 	maxRatioTenths       = 255 // the ratio is sent as one byte, in tenths
 
 	// Flow limits in tenths of ml per second.
@@ -94,7 +94,7 @@ func (r Recipe) Validate() []FieldError {
 		switch p.Pattern {
 		case Spiral:
 		case Ring, Center:
-			if p.Agitate {
+			if p.Agitate || p.AgitateBefore {
 				add(field("agitate"), "Agitate works only with the spiral pattern.")
 			}
 		default:
@@ -109,8 +109,17 @@ func (r Recipe) Validate() []FieldError {
 		}
 	}
 
-	if len(r.Pours) < minPours {
-		add("pours", "A recipe needs at least %d pours.", minPours)
+	if len(r.Pours) == 0 {
+		add("pours", "A recipe needs at least one pour.")
+	}
+	if b := r.Bypass; b != (Bypass{}) {
+		segmentBytes += 8
+		if b.VolumeML < minVolume || b.VolumeML > maxBypass {
+			add("bypass.volume", "Bypass water must be from %d to %d ml.", minVolume, maxBypass)
+		}
+		if b.TempC < minTemp || b.TempC > maxTemp {
+			add("bypass.temp", "The temperature of the bypass water must be from %d to %d °C.", minTemp, maxTemp)
+		}
 	}
 	if segmentBytes > maxSegmentBytes {
 		add("pours", "That is more pours than the machine can hold. Use fewer or smaller pours.")

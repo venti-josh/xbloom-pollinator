@@ -20,7 +20,7 @@ import (
 // number not written as a plain decimal, an empty file or more than one
 // document. It also refuses a recipe without grind, where 0 is a choice (no
 // grinding) that has to be written. Any other key left out reads as zero, which
-// either is harmless (notes, ratio, agitate, pause) or Validate refuses.
+// either is harmless (notes, ratio, agitate, pause, bypass) or Validate refuses.
 func Parse(data []byte) (r Recipe, err error) {
 	defer func() {
 		// The YAML library has panicked on malformed input before.
@@ -177,6 +177,8 @@ func kind(goType string) string {
 		return "text"
 	case strings.HasPrefix(goType, "[]"):
 		return "a list of pours"
+	case strings.HasSuffix(goType, "Bypass"):
+		return "a volume and a temp"
 	}
 	return "a pour"
 }

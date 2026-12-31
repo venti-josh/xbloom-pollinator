@@ -363,6 +363,7 @@ func TestFetchSaysWhatItCouldNotMap(t *testing.T) {
 	setPour := func(i int, key string, v any) func(vo) {
 		return func(m vo) { set(key, v)(pour(m, i)) }
 	}
+	noBypass := func(r recipe.Recipe) bool { return r.Bypass == recipe.Bypass{} }
 	for name, c := range map[string]struct {
 		edit   func(vo)
 		fields []string // from Validate
@@ -383,7 +384,7 @@ func TestFetchSaysWhatItCouldNotMap(t *testing.T) {
 		"no rpm":               {set("rpm", nil), []string{"rpm"}, "RPM", nil},
 		"rpm 95":               {set("rpm", 95), []string{"rpm"}, "", nil},
 		"name number":          {set("theName", 7), []string{"name"}, "", nil},
-		"one pour":             {func(m vo) { m["pourList"] = m["pourList"].([]any)[:1] }, []string{"pours"}, "1:3.3", nil},
+		"one pour":             {func(m vo) { m["pourList"] = m["pourList"].([]any)[:1] }, nil, "1:3.3", nil},
 		"empty pours":          {set("pourList", []any{}), []string{"pours"}, "", nil},
 		"no volume":            {setPour(1, "volume", nil), []string{"pours[1].volume"}, "water volume for pour 2", nil},
 		"volume 70.5":          {setPour(1, "volume", 70.5), []string{"pours[1].volume"}, "70.5", nil},
@@ -399,11 +400,15 @@ func TestFetchSaysWhatItCouldNotMap(t *testing.T) {
 		"pattern 4":            {setPour(1, "pattern", 4), []string{"pours[1].pattern"}, "pattern", nil},
 		"pattern 2.5":          {setPour(1, "pattern", 2.5), []string{"pours[1].pattern"}, "pattern", nil},
 		"no pattern":           {setPour(1, "pattern", nil), []string{"pours[1].pattern"}, "pattern", nil},
-		"shake before":         {setPour(0, "isEnableVibrationBefore", 1), nil, "agitates before pour 1", func(r recipe.Recipe) bool { return !r.Pours[0].Agitate }},
+		"shake before":         {setPour(1, "isEnableVibrationBefore", 1), nil, "", func(r recipe.Recipe) bool { return r.Pours[1].AgitateBefore && r.Pours[1].Agitate }},
 		"shake before unknown": {setPour(1, "isEnableVibrationBefore", nil), nil, "before pour 2", nil},
 		"shake unknown":        {setPour(1, "isEnableVibrationAfter", 0), nil, "after pour 2", nil},
 		"shake ring":           {setPour(0, "isEnableVibrationAfter", 1), []string{"pours[0].agitate"}, "", nil},
-		"bypass":               {set("isEnableBypassWater", 1), nil, "9 ml of bypass water at 72 °C", nil},
+		"bypass":               {set("isEnableBypassWater", 1), nil, "", func(r recipe.Recipe) bool { return r.Bypass == recipe.Bypass{VolumeML: 9, TempC: 72} }},
+		"bypass too much":      {func(m vo) { m["isEnableBypassWater"], m["bypassVolume"] = 1, 150 }, nil, "150 ml of bypass water at 72 °C, not included", noBypass},
+		"bypass 9.5 ml":        {func(m vo) { m["isEnableBypassWater"], m["bypassVolume"] = 1, 9.5 }, nil, "9.5 ml of bypass water at 72 °C, not included", noBypass},
+		"bypass boiling":       {func(m vo) { m["isEnableBypassWater"], m["bypassTemp"] = 1, 98 }, nil, "at 98 °C, not included", noBypass},
+		"bypass of nothing":    {func(m vo) { m["isEnableBypassWater"] = 1; delete(m, "bypassVolume"); delete(m, "bypassTemp") }, nil, "bypass volume", noBypass},
 		"bypass unknown":       {set("isEnableBypassWater", nil), nil, "bypass", nil},
 		"ratio differs":        {set("grandWater", 15), nil, "1:15", func(r recipe.Recipe) bool { return r.Ratio == 0 }},
 		"long name":            {set("theName", strings.Repeat("é", 200)), nil, "shortened", func(r recipe.Recipe) bool { return r.Name == strings.Repeat("é", 80) }},
@@ -442,11 +447,8 @@ func TestFetchSaysWhatItCouldNotMap(t *testing.T) {
 // values have been corrected.
 func TestFetchNotes(t *testing.T) {
 	c, _ := serve(t, reply(edited(t, func(vo map[string]any) {
-		vo["isEnableBypassWater"], vo["bypassVolume"], vo["bypassTemp"] = 1, 9, 72
+		vo["isEnableBypassWater"], vo["bypassVolume"], vo["bypassTemp"] = 1, 150, 72
 		pour(vo, 0)["temperature"], pour(vo, 1)["temperature"] = 98, 98
-		pour(vo, 0)["isEnableVibrationBefore"] = 1
-		pour(vo, 1)["isEnableVibrationBefore"] = 1
-		pour(vo, 2)["isEnableVibrationBefore"] = 1
 		pour(vo, 1)["pattern"] = 3
 	})))
 	r, notes, err := FetchNotes(context.Background(), link, c)
@@ -454,9 +456,8 @@ func TestFetchNotes(t *testing.T) {
 		t.Fatalf("notes in the recipe %q, %v", r.Notes, err)
 	}
 	want := []Note{
-		{"xBloom's version adds 9 ml of bypass water at 72 °C, not included here.", 0, true},
+		{"xBloom's version adds 150 ml of bypass water at 72 °C, not included here.", 0, true},
 		{"xBloom's version uses boiling water for pours 1 and 2, which can't be set here.", 0, true},
-		{"xBloom's version agitates before pours 1, 2 and 3, not included here.", 0, true},
 	}
 	if !reflect.DeepEqual(notes, want) {
 		t.Errorf("notes = %+v", notes)

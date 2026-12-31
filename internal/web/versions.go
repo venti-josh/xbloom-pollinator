@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -234,11 +235,13 @@ func numbers(r recipe.Recipe, before *recipe.Recipe) (list []number, also string
 	if r.Cup != before.Cup {
 		others = append(others, "cup")
 	}
-	// A change of the total says already that a pour changed.
+	// A change of the total says already that a pour changed, unless it can come
+	// from bypass water.
+	said := now.Water != then.Water && r.Bypass == before.Bypass
 	pours := func(r recipe.Recipe) []recipe.Pour {
 		list := slices.Clone(r.Pours)
 		for i := range list {
-			if now.Water != then.Water {
+			if said {
 				list[i].VolumeML = 0
 			}
 		}
@@ -246,6 +249,9 @@ func numbers(r recipe.Recipe, before *recipe.Recipe) (list []number, also string
 	}
 	if !slices.Equal(pours(r), pours(*before)) {
 		others = append(others, "pours")
+	}
+	if r.Bypass != before.Bypass {
+		others = append(others, "bypass water")
 	}
 	if n := len(others) - 1; n > 0 {
 		return list, strings.Join(others[:n], ", ") + " and " + others[n]
@@ -262,11 +268,11 @@ func differences(there, here recipe.Recipe) []string {
 		}
 	}
 	grams := func(g float64) string { return strconv.FormatFloat(g, 'f', -1, 64) }
-	yes := func(b bool) string {
-		if b {
-			return "on"
+	bypass := func(b recipe.Bypass) string {
+		if b == (recipe.Bypass{}) {
+			return "none"
 		}
-		return "off"
+		return fmt.Sprintf("%d ml at %d °C", b.VolumeML, b.TempC)
 	}
 	add("Name", there.Name, here.Name)
 	add("Dose", grams(there.DoseG)+" g", grams(here.DoseG)+" g")
@@ -287,8 +293,9 @@ func differences(there, here recipe.Recipe) []string {
 		add(pour+"pause", fmt.Sprintf("%d s", a.PauseS), fmt.Sprintf("%d s", b.PauseS))
 		add(pour+"pattern", a.Pattern, b.Pattern)
 		add(pour+"flow", grams(a.FlowRate)+" ml/s", grams(b.FlowRate)+" ml/s")
-		add(pour+"agitate", yes(a.Agitate), yes(b.Agitate))
+		add(pour+"agitate", cmp.Or(shake(a), "no"), cmp.Or(shake(b), "no"))
 	}
+	add("Bypass water", bypass(there.Bypass), bypass(here.Bypass))
 	if there.Notes != here.Notes {
 		list = append(list, "The notes differ")
 	}

@@ -215,6 +215,9 @@ func (s *Service) BrewToken(recipeID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if why := r.NoBrew(); why != "" {
+		return "", ErrNoRecipe.saying(why)
+	}
 	s.at("read")
 	name := rand.Text()
 	s.mu.Lock()

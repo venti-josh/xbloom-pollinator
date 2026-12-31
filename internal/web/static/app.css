@@ -127,8 +127,8 @@ a.name::after { content: ""; position: absolute; inset: 0; }
 .recipes li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-content: center; padding: 8px 0; }
 .recipes .what { grid-column: 1; grid-row: 1; }
 .recipes .numbers { grid-column: 1; grid-row: 2; display: grid; grid-template-columns: 46px 64px 1fr; }
-.recipes li > :is(form, .button) { grid-row: 1 / span 2; }
-.recipes li > :is(form, .button) { grid-column: 2; }
+.recipes li > :is(form, .button, .only) { grid-row: 1 / span 2; }
+.recipes li > :is(form, .button, .only) { grid-column: 2; }
 .recipes li:not(:has(.numbers)) > * { grid-row: 1; }
 
 summary { display: inline-flex; align-items: center; min-height: 44px; cursor: pointer; }
@@ -187,6 +187,7 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
 .editor .bar { position: sticky; top: 0; z-index: 3; background: var(--page); }
 .actions { display: flex; align-items: center; gap: 8px; }
 .menu { position: relative; }
+.actions .menu:last-child { margin-right: -12px; }
 .menu summary { width: 44px; justify-content: center; border-radius: 8px; color: var(--quiet); }
 .menu summary:hover, .menu[open] summary { background: var(--fill); color: var(--ink); }
 .menu summary span, .menu summary::before, .menu summary::after { content: ""; width: 4px; height: 4px; margin: 0 1.5px; border-radius: 50%; background: currentColor; }
@@ -210,12 +211,11 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
 
 /* The pours: one row each, and one row of names for all. */
 .table { margin: 12px 0; counter-reset: pour; }
-.cells { display: grid; grid-template-columns: 12px minmax(0, 1.12fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1.05fr) 44px 28px; gap: 4px; align-items: center; }
+.cells { display: grid; grid-template-columns: 12px minmax(0, 1.12fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1.05fr) minmax(0, 1.6fr) 28px; gap: 4px; align-items: center; }
 .head { overflow-wrap: normal; padding: 6px 0; font-size: 13px; line-height: 1.25; align-items: end; }
 .head span { padding-left: 6px; }
 .head span:first-child { padding: 0; font-size: 0; }
 .head i { display: block; }
-.head span:nth-child(7) { padding: 0; text-align: center; }
 .pour { border: 0; border-top: 1px solid var(--edge); padding: 5px 0; display: grid; gap: 6px; min-width: 0; counter-increment: pour; }
 .pour .cells::before { content: counter(pour); color: var(--quiet); font-size: 14px; }
 .pour :is(input:not([type=checkbox]), select) { padding: 0 6px; }
@@ -223,24 +223,28 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
 [type=checkbox] { appearance: none; flex: none; width: 22px; height: 22px; margin: 0; display: grid; place-content: center; background: var(--fill); border: 1px solid var(--line); border-radius: 5px; cursor: pointer; }
 [type=checkbox]:checked { background: var(--go); border-color: var(--go); }
 [type=checkbox]:checked::before { content: ""; width: 6px; height: 11px; margin-top: -3px; border: solid var(--on-go); border-width: 0 2px 2px 0; transform: rotate(45deg); }
-.agitate { display: grid; place-content: center; min-height: 44px; cursor: pointer; }
 .remove { padding: 0; width: 36px; margin: 0 -4px; background: none; color: var(--quiet); }
 .remove::before { content: ""; width: 14px; height: 14px; background: currentColor; mask: url(remove.svg) center / contain no-repeat; -webkit-mask: url(remove.svg) center / contain no-repeat; }
 .remove:hover { color: var(--stop-text); background: none; }
-.foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--edge); padding-top: 4px; }
+.bypass { counter-increment: none; }
+.bypass .cells::before { content: ""; }
+.bypass .cells span { grid-column: 4 / 8; padding-left: 6px; font-size: 14px; }
+.foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--edge); padding-top: 4px; }
 .foot .add { margin-left: -14px; }
+.only { color: var(--quiet); font-size: 14px; justify-self: end; }
 
 @media (max-width: 359px) {
   .does { order: 2; flex: 1 0 100%; }
   .does .plain { padding-left: 20px; }
   .facts { grid-template-columns: 1fr 1fr; }
-  .cells { grid-template-columns: 10px minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1fr) 40px 26px; gap: 3px; }
-  .pour :is(input:not([type=checkbox]), select) { padding: 0 4px; }
-  .pour select { background-image: none; }
+  .cells { grid-template-columns: 10px minmax(0, 1.35fr) minmax(0, 1.12fr) minmax(0, 1.12fr) minmax(0, 1.9fr) minmax(0, 1.2fr) minmax(0, 1.9fr) 24px; gap: 3px; }
+  .pour input:not([type=checkbox]) { padding: 0 4px; }
+  #recipe .pour select { padding: 0 1px; }
   .head { font-size: 11px; }
   .head span { padding-left: 0; }
 }
 @media (max-width: 899px) {
+  .pour select { background-image: none; text-overflow: clip; }
   .brand { display: none; }
   .in-card { display: none; }
   .does:not(:has(> :not([hidden], .in-card))), .brief .does:not(:has(> :not([hidden], .in-card, [data-show=release]))) { display: none; }
@@ -270,19 +274,19 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
   .recipes .numbers > span { grid-row: 1; color: var(--quiet); font-size: 14px; }
   .recipes .numbers > :nth-child(-n + 2) { text-align: right; }
   .recipes .numbers > :nth-child(3) { padding-left: 12px; }
-  .recipes li > :is(form, .button) { grid-row: 1; }
-  .recipes li > :is(form, .button) { grid-column: 5; justify-self: end; }
+  .recipes li > :is(form, .button, .only) { grid-row: 1; }
+  .recipes li > :is(form, .button, .only) { grid-column: 5; justify-self: end; }
   .rows .brew { background: none; }
+  .rows .only { padding-right: 14px; }
 
   .facts { grid-template-columns: 1fr 1fr 1fr 2fr; gap: 12px; }
-  .cells { grid-template-columns: 32px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr) 64px 36px; gap: 8px; }
+  .bypass .cells span { padding-left: 12px; }
+  .cells { grid-template-columns: 32px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.4fr) 36px; gap: 8px; }
   .head span { padding-left: 12px; }
   .head span:first-child { font-size: inherit; }
   .head i { display: inline; }
   .pour :is(input:not([type=checkbox]), select) { padding: 0 12px; }
   .pour select { background-size: 5px 5px; background-position: right 15px center, right 10px center; }
-  .agitate { min-height: 36px; }
-  .agitate input { width: 18px; height: 18px; }
 }
 @media (min-width: 900px) and (hover: hover) {
   .rows li:has(.name[href]):hover { background: linear-gradient(var(--fill), var(--fill)) center / calc(100% + 24px) no-repeat; box-shadow: -12px 0 var(--fill), 12px 0 var(--fill); }

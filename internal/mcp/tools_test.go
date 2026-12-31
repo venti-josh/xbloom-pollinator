@@ -73,7 +73,7 @@ func TestSaveThenList(t *testing.T) {
 		}
 		var list listOut
 		a.call("list_recipes", nil).ok(&list)
-		if len(list.Recipes) != 5 || !slices.Contains(list.Recipes, summaryJSON{saved.ID, "Kenya washed", saved.Revision, 15, 250, 2, true}) {
+		if len(list.Recipes) != 5 || !slices.Contains(list.Recipes, summaryJSON{ID: saved.ID, Name: "Kenya washed", Revision: saved.Revision, Dose: 15, Water: 250, Pours: 2, CanBeBrewed: true}) {
 			t.Errorf("list = %+v", list.Recipes)
 		}
 		history, err := r.lib.History(saved.ID)
@@ -108,7 +108,7 @@ func TestInvalidRecipe(t *testing.T) {
 			}
 		}
 		slices.Sort(fields)
-		if want := []string{"dose", "grind", "name", "pours", "pours[0].pattern", "pours[0].temp", "rpm"}; !slices.Equal(fields, want) {
+		if want := []string{"dose", "grind", "name", "pours[0].pattern", "pours[0].temp", "rpm"}; !slices.Equal(fields, want) {
 			t.Errorf("fields = %q, want %q", fields, want)
 		}
 		recipe := toJSON(testRecipe("x"))
@@ -226,7 +226,9 @@ func TestImport(t *testing.T) {
 		var out importOut
 		a.call("import_share_link", args{"url": shareLink}).ok(&out)
 		r.wantIn(out.Message, "Nothing has been saved")
-		r.wantIn(out.Recipe.Notes, "bypass")
+		if b := out.Recipe.Bypass; b == nil || *b != (bypassJSON{9, 72}) {
+			t.Errorf("bypass = %+v", b)
+		}
 		if !slices.ContainsFunc(out.Problems, func(p problem) bool { return p.Field == "dose" }) {
 			t.Errorf("problems = %+v", out.Problems)
 		}
@@ -235,6 +237,43 @@ func TestImport(t *testing.T) {
 			t.Errorf("%d recipes", len(all))
 		}
 	}, ImportClient(client))
+}
+
+func TestBypassAndASinglePour(t *testing.T) {
+	kitchen(t, func(r *rig) {
+		a := r.agent("claude")
+		defer a.Close()
+		pour := args{"volume": 55, "temp": 85, "pattern": "spiral", "flow": 3.5, "agitate_before": true}
+		saved := entryJSON{}
+		a.call("save_recipe", args{"recipe": args{"name": "Cup", "dose": 11, "grind": 0, "rpm": 120, "cup": "other",
+			"pours": []any{pour}, "bypass": args{"volume": 5, "temp": 85}}}).ok(&saved)
+		if b := saved.Recipe.Bypass; b == nil || *b != (bypassJSON{5, 85}) || !saved.Recipe.Pours[0].Before || saved.Recipe.Pours[0].Agitate {
+			t.Fatalf("saved %+v", saved.Recipe)
+		}
+		var list listOut
+		a.call("list_recipes", nil).ok(&list)
+		at := slices.IndexFunc(list.Recipes, func(s summaryJSON) bool { return s.ID == saved.ID })
+		if s := list.Recipes[at]; s.CanBeBrewed || s.OnlyDial == "" || s.Water != 55 || s.Bypass != 5 {
+			t.Errorf("summary = %+v", s)
+		}
+		plain := args{"name": "Cup", "dose": 11, "grind": 0, "rpm": 120, "cup": "other", "pours": []any{pour, pour}}
+		update := args{"id": saved.ID, "revision": saved.Revision, "recipe": plain}
+		a.call("save_recipe", update).fails("Nothing was saved: the saved recipe has 5 ml of bypass water at 85 °C, and yours doesn't say what becomes of it.")
+		plain["bypass"] = args{"volume": 0, "temp": 0}
+		var without entryJSON
+		a.call("save_recipe", update).ok(&without)
+		if without.Recipe.Bypass != nil {
+			t.Errorf("bypass = %+v, want it removed", without.Recipe.Bypass)
+		}
+		plain["bypass"] = args{"volume": 5, "temp": 85}
+		update["revision"] = without.Revision
+		a.call("save_recipe", update).ok(&saved)
+		a.status() // it has to be asked for before a brew
+		a.call("start_brew", args{"recipe_id": saved.ID, "revision": saved.Revision, "person_confirmed_cup_and_water": true}).fails("A recipe with bypass water can't be brewed from here yet. Put it on a dial to brew it.")
+		r.wantBrews(0)
+		a.call("save_recipe", args{"recipe": args{"name": "Cup", "dose": 11, "grind": 0, "rpm": 120,
+			"pours": []any{pour}, "bypass": args{"volume": 5}}}).fails("Nothing was saved: the recipe has to be corrected first.")
+	})
 }
 
 func TestAuthor(t *testing.T) {
