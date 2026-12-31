@@ -72,7 +72,7 @@
 <thead><tr><th rowspan="2" scope="col">Pour</th><th colspan="{{if .Planned}}2{{else}}1{{end}}" scope="colgroup">Water, g</th>{{if .Pauses}}<th colspan="{{if .Planned}}2{{else}}1{{end}}" scope="colgroup">Pause after, s</th>{{end}}</tr>
 <tr>{{if .Planned}}<th scope="col">Planned</th>{{end}}<th scope="col">Measured</th>{{if .Pauses}}{{if .Planned}}<th scope="col">Planned</th>{{end}}<th scope="col">Measured</th>{{end}}</tr></thead>
 <tbody>{{range .Pours}}
-<tr><th scope="row">{{.Number}}</th>{{if $.Body.Planned}}<td class="quiet">{{.PlannedWater}}</td>{{end}}<td>{{.Water}}</td>{{if $.Body.Pauses}}{{if $.Body.Planned}}<td class="quiet">{{.PlannedPause}}</td>{{end}}<td>{{.Pause}}</td>{{end}}</tr>{{end}}</tbody>
+<tr><th scope="row">{{.Name}}</th>{{if $.Body.Planned}}<td class="quiet">{{.PlannedWater}}</td>{{end}}<td>{{.Water}}</td>{{if $.Body.Pauses}}{{if $.Body.Planned}}<td class="quiet">{{.PlannedPause}}</td>{{end}}<td>{{.Pause}}</td>{{end}}</tr>{{end}}</tbody>
 <tfoot><tr><th scope="row">Total</th>{{if .Planned}}<td class="quiet">{{.PlannedTotal}}</td>{{end}}<td>{{.Total}}</td>{{if .Pauses}}{{if .Planned}}<td></td>{{end}}<td></td>{{end}}</tr></tfoot>
 </table>
 {{with .Part}}<p class="quiet">{{.}}</p>{{end}}</div>

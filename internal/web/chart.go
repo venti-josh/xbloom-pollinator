@@ -14,12 +14,11 @@ import (
 // square of chartSize that is stretched to the width of the page; the words beside
 // them are not.
 type chart struct {
-	Water, Cup       string // paths
-	Lines            []tick // grams
-	Times            []tick
-	WaterEnd, CupEnd string // where the names of the lines go
-	Points           string // for script: [[seconds, water, cup], ...]
-	Seconds          float64
+	Water, Cup string // paths
+	Lines      []tick // grams
+	Times      []tick
+	Points     string // for script: [[seconds, water, cup], ...]
+	Seconds    float64
 }
 
 type tick struct{ At, Text string }
@@ -65,7 +64,7 @@ func chartOf(s brewlog.Samples) *chart {
 	for t := every; t < end*0.96; t += every {
 		c.Times = append(c.Times, tick{percent(t / end), span(int64(t))})
 	}
-	line := func(of func(brewlog.Row) *float64) (path, last string) {
+	line := func(of func(brewlog.Row) *float64) string {
 		var b strings.Builder
 		before := int64(math.MinInt64 / 2)
 		for _, r := range rows {
@@ -78,12 +77,12 @@ func chartOf(s brewlog.Samples) *chart {
 				how = "M"
 			}
 			fmt.Fprintf(&b, "%s%.1f %.1f", how, float64(r.MS)/end*chartSize, (1-*g/top)*chartSize)
-			before, last = r.MS, percent(1-*g/top)
+			before = r.MS
 		}
-		return b.String(), last
+		return b.String()
 	}
-	c.Water, c.WaterEnd = line(func(r brewlog.Row) *float64 { return r.Water })
-	c.Cup, c.CupEnd = line(func(r brewlog.Row) *float64 { return r.Cup })
+	c.Water = line(func(r brewlog.Row) *float64 { return r.Water })
+	c.Cup = line(func(r brewlog.Row) *float64 { return r.Cup })
 
 	points := make([][3]any, len(rows))
 	for i, r := range rows {

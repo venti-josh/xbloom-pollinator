@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/venti-josh/xbloom-pollinator/internal/brewlog"
+	"github.com/venti-josh/xbloom-pollinator/internal/recipe"
 )
 
 // record keeps a brew of this recipe that poured the given grams, with 10 s
@@ -135,6 +136,20 @@ func TestBrewOfOnePour(t *testing.T) {
 		page := r.get("/brews/" + b.ID)
 		r.wantWords(page, "1 240 240", "Total 240 240")
 		r.wantNoWords(page, "Pause", "may not line up")
+	})
+}
+
+func TestBrewWithBypassWater(t *testing.T) {
+	site(t, func(r *rig) {
+		add := func(b *brewlog.Record) { b.Recipe.Bypass = recipe.Bypass{VolumeML: 20, TempC: 85} }
+		weighed := r.record(began.Add(-time.Hour), "one", add, 50, 190, 20)
+		page := r.get("/brews/" + weighed.ID)
+		r.wantWords(page, "2 190 190 10 Bypass 20 20 Total 260 260")
+		r.wantNoWords(page, "may not line up")
+		not := r.record(began.Add(-2*time.Hour), "one", add, 50, 190)
+		page = r.get("/brews/" + not.ID)
+		r.wantWords(page, "2 190 190 Bypass 20 Total 260 240")
+		r.wantNoWords(page, "may not line up")
 	})
 }
 

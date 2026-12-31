@@ -25,7 +25,7 @@ func brewPath(id string) string { return "/brews/" + url.PathEscape(id) }
 // brewRow is a brew in a list.
 type brewRow struct {
 	ID, When, Name string
-	Water, Cup     string
+	Water          string
 	Outcome        string // if it did not simply finish
 	Rating         int
 	// On the page of its recipe.
@@ -45,7 +45,7 @@ type brewsView struct {
 func grams(g float64) string { return strconv.FormatFloat(math.Round(g), 'f', 0, 64) + " g" }
 
 func (s *server) brewRowOf(b brewlog.Record) brewRow {
-	row := brewRow{ID: b.ID, When: clock(b.Started, s.now()), Name: brewName(b), Water: grams(b.Derived.WaterG), Cup: grams(b.Derived.CupG), Rating: b.Verdict.Rating}
+	row := brewRow{ID: b.ID, When: clock(b.Started, s.now()), Name: brewName(b), Water: grams(b.Derived.WaterG), Rating: b.Verdict.Rating}
 	switch b.Outcome {
 	case brewlog.Finished:
 	case brewlog.Running:
@@ -161,7 +161,7 @@ type fact struct{ Name, Value string }
 
 // pourRow is a pour as it was planned, and as it was measured.
 type pourRow struct {
-	Number              int
+	Name                string // its number, or that it is bypass water
 	PlannedWater, Water string
 	PlannedPause, Pause string
 }
@@ -273,15 +273,25 @@ func outcomeWords(b brewlog.Record) string {
 func (v *brewView) pours(b brewlog.Record) {
 	found := b.Derived.Pours
 	var planned []recipe.Pour
+	bypass := 0
 	if b.Recipe != nil {
-		planned, v.Planned = b.Recipe.Pours, true
-		v.PlannedTotal = strconv.Itoa(water(*b.Recipe))
+		planned, v.Planned, bypass = slices.Clone(b.Recipe.Pours), true, b.Recipe.Bypass.VolumeML
+		v.PlannedTotal = strconv.Itoa(water(*b.Recipe) + bypass)
+	}
+	// Bypass water comes after the pours. Whether the machine weighs it is not known,
+	// so it may be missing from what was found.
+	last := len(planned)
+	if bypass > 0 {
+		planned = append(planned, recipe.Pour{VolumeML: bypass})
 	}
 	for i := range max(len(found), len(planned)) {
-		row := pourRow{Number: i + 1}
+		row := pourRow{Name: strconv.Itoa(i + 1)}
+		if bypass > 0 && i == last {
+			row.Name = "Bypass"
+		}
 		if i < len(planned) {
 			row.PlannedWater = strconv.Itoa(planned[i].VolumeML)
-			if i < len(planned)-1 {
+			if i < last-1 {
 				row.PlannedPause = strconv.Itoa(planned[i].PauseS)
 			}
 		}
@@ -304,8 +314,8 @@ func (v *brewView) pours(b brewlog.Record) {
 		v.Part = strings.TrimSpace(v.Part + " " + grams(b.Derived.MissedG) + " ran while the Pi heard nothing, and are only in the total.")
 	}
 	whole := b.Outcome == brewlog.Finished || b.Outcome == brewlog.Incomplete // else there are fewer, and it is said why
-	if v.Planned && whole && len(found) != len(planned) {
-		v.Differ = fmt.Sprintf("The recipe has %s, and %d %s found. They may not line up.", count(len(planned), "pour"), len(found), map[bool]string{true: "was", false: "were"}[len(found) == 1])
+	if v.Planned && whole && len(found) != last && len(found) != len(planned) {
+		v.Differ = fmt.Sprintf("The recipe has %s, and %d %s found. They may not line up.", count(last, "pour"), len(found), map[bool]string{true: "was", false: "were"}[len(found) == 1])
 	}
 }
 
