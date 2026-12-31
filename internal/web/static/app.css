@@ -27,11 +27,10 @@ a { color: inherit; }
 i { font-style: normal; }
 main {
   --side: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
-  flex: 1 0 auto; width: 100%; max-width: 860px; margin: 0 auto; align-content: start;
+  flex: 1 0 auto; width: 100%; max-width: 800px; margin: 0 auto; align-content: start;
   padding: 0 var(--side) max(40px, env(safe-area-inset-bottom)); display: grid; gap: 20px;
 }
 main > * { min-width: 0; }
-.narrow { max-width: 760px; }
 .quiet, .note { color: var(--quiet); }
 .tabular, .numbers, .sums, .cells, .facts { font-variant-numeric: tabular-nums; }
 .name, .big-name { unicode-bidi: isolate; }
@@ -77,7 +76,7 @@ button:disabled { cursor: default; }
 .does { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .does .plain { padding: 0 10px; font-size: 15px; }
 .does:not(:has(> :not([hidden]))), .brief .does:not(:has(> :not([hidden], [data-show=release]))) { display: none; }
-.gear { order: 1; flex: none; width: 44px; height: 44px; margin-right: -12px; border-radius: 8px; background: var(--quiet); mask: url(gear.svg) center / 20px no-repeat; -webkit-mask: url(gear.svg) center / 20px no-repeat; }
+.gear { order: 1; align-self: flex-start; flex: none; width: 44px; height: 44px; margin-right: -12px; border-radius: 8px; background: var(--quiet); mask: url(gear.svg) center / 20px no-repeat; -webkit-mask: url(gear.svg) center / 20px no-repeat; }
 .gear:hover { background: var(--ink); }
 .failed { margin-top: 8px; }
 
@@ -102,7 +101,7 @@ html:has(.stop:not([hidden])) { scroll-padding-bottom: 140px; }
 .is-lost .says, .is-lost form:not(.in-card) { display: none; }
 
 /* Lists */
-.heading { display: flex; align-items: center; gap: 8px; min-height: 44px; margin-bottom: 4px; }
+.heading { display: flex; align-items: center; gap: 8px; min-height: 44px; margin-bottom: 8px; }
 .heading h1 { flex: 1; }
 #dial > .notice, .unknown { margin-bottom: 8px; }
 .rows li { position: relative; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 6px 0; border-top: 1px solid var(--edge); }
@@ -115,16 +114,20 @@ a.name::after { content: ""; position: absolute; inset: 0; }
 .letter { display: inline-grid; place-content: center; min-width: 20px; height: 20px; border: 1px solid var(--line); border-radius: 5px; color: var(--quiet); font-size: 12px; font-weight: 600; line-height: 1; vertical-align: 2px; }
 .name + .letter { margin-left: 4px; }
 .note, .trouble { font-size: 14px; }
-.what > .note, .what > .trouble { display: block; }
+.what > .trouble { display: block; }
+.what > .name { text-wrap: balance; }
+.note form { display: inline; }
+.inline, .inline:hover { min-height: 0; padding: 0; position: relative; background: none; color: var(--go); font-weight: 600; }
+.inline::before { content: ""; position: absolute; inset: -12px; }
 .trouble { color: var(--stop-text); }
 .numbers > span, .whole, .tabular b, .tabular { white-space: nowrap; }
 .what .tabular { white-space: normal; }
 .numbers { color: var(--quiet); font-size: 15px; }
-.recipes li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 8px; align-content: center; }
+.recipes li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-content: center; padding: 8px 0; }
 .recipes .what { grid-column: 1; grid-row: 1; }
 .recipes .numbers { grid-column: 1; grid-row: 2; display: grid; grid-template-columns: 46px 64px 1fr; }
 .recipes li > :is(form, .button) { grid-row: 1 / span 2; }
-.recipes li > :is(form, .button):last-child { grid-column: 3; }
+.recipes li > :is(form, .button) { grid-column: 2; }
 .recipes li:not(:has(.numbers)) > * { grid-row: 1; }
 
 summary { display: inline-flex; align-items: center; min-height: 44px; cursor: pointer; }
@@ -134,7 +137,8 @@ summary::-webkit-details-marker { display: none; }
 .deleted[open] summary::after { margin-top: 4px; transform: rotate(225deg); }
 
 /* The recipes for the dials, and the settings */
-.choose { display: grid; gap: 10px; }
+.choose { display: grid; gap: 10px; max-width: 480px; }
+.choose .primary { margin-top: 8px; }
 .choose label { display: flex; align-items: center; gap: 12px; }
 .choose select { flex: 1; }
 .choose .primary { justify-self: start; }
@@ -168,7 +172,8 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
 .bar .error { flex: 1 0 100%; padding-bottom: 4px; }
 .bar + .status { margin-top: -20px; border-top: 1px solid var(--edge); }
 
-/* Before a brew */
+/* Before a brew, and on the page of the dials: "Ready to brew" goes without saying. */
+.brief .status[data-tone=ok]:not(.is-lost, :has(.says p:not(.headline, [hidden]), .in-card:not([hidden]))) { display: none; }
 .brief [data-show=release] { display: none; }
 .confirm, .consent { display: grid; gap: 18px; }
 .big-name { font-size: 26px; line-height: 1.2; }
@@ -213,8 +218,10 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
 .pour { border: 0; border-top: 1px solid var(--edge); padding: 5px 0; display: grid; gap: 6px; min-width: 0; counter-increment: pour; }
 .pour .cells::before { content: counter(pour); color: var(--quiet); font-size: 14px; }
 .pour :is(input:not([type=checkbox]), select) { padding: 0 6px; }
-.pour select { background-image: none; }
-[type=checkbox] { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--go); }
+.pour select { padding-right: 0; background-position: right 8px center, right 4px center; background-size: 4px 4px; }
+[type=checkbox] { appearance: none; flex: none; width: 22px; height: 22px; margin: 0; display: grid; place-content: center; background: var(--fill); border: 1px solid var(--line); border-radius: 5px; cursor: pointer; }
+[type=checkbox]:checked { background: var(--go); border-color: var(--go); }
+[type=checkbox]:checked::before { content: ""; width: 6px; height: 11px; margin-top: -3px; border: solid var(--on-go); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .agitate { display: grid; place-content: center; min-height: 44px; cursor: pointer; }
 .remove { padding: 0; width: 36px; margin: 0 -4px; background: none; color: var(--quiet); }
 .remove::before { content: ""; width: 14px; height: 14px; background: currentColor; mask: url(remove.svg) center / contain no-repeat; -webkit-mask: url(remove.svg) center / contain no-repeat; }
@@ -228,6 +235,7 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
   .facts { grid-template-columns: 1fr 1fr; }
   .cells { grid-template-columns: 10px minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1fr) 40px 26px; gap: 3px; }
   .pour :is(input:not([type=checkbox]), select) { padding: 0 4px; }
+  .pour select { background-image: none; }
   .head { font-size: 11px; }
   .head span { padding-left: 0; }
 }
@@ -242,7 +250,7 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
   .status { position: sticky; top: 0; z-index: 3; } /* with the Cancel in it */
   .in-card .big { width: auto; min-width: 168px; min-height: 44px; font-size: inherit; }
   .stop.has-card { display: none; }
-  .stop { grid-template-columns: minmax(0, 1fr) 280px; align-items: center; padding-inline: max(16px, 50vw - 364px); }
+  .stop { grid-template-columns: minmax(0, 1fr) 280px; align-items: center; padding-inline: max(16px, 50vw - 384px); }
   .stop:has(> form[hidden]) { padding-block: 10px 12px; grid-template-rows: minmax(60px, auto); text-align: left; }
   button, .button, select, input:not([type=checkbox]), #recipe .title { min-height: 36px; }
   .big { min-height: 52px; }
@@ -250,16 +258,15 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
   .says p:not(.headline), .lost p:not(.headline), .numbers, .does .plain { font-size: 14px; }
 
   .rows li { min-height: 48px; }
-  /* One grid for all rows, so that the columns line up whatever buttons a row has. */
-  .recipes { display: grid; grid-template-columns: minmax(0, 1fr) 48px 64px 104px auto auto; column-gap: 12px; }
-  .recipes li { grid-column: 1 / -1; grid-template-columns: subgrid; }
+  /* The last column is as wide as its widest button, so that nothing moves when they
+     come and go. */
+  .recipes li { grid-template-columns: minmax(0, 1fr) 48px 64px 104px 104px; column-gap: 12px; padding: 6px 0; }
   .recipes .numbers { display: contents; }
   .recipes .numbers > span { grid-row: 1; color: var(--quiet); font-size: 14px; }
   .recipes .numbers > :nth-child(-n + 2) { text-align: right; }
   .recipes .numbers > :nth-child(3) { padding-left: 12px; }
   .recipes li > :is(form, .button) { grid-row: 1; }
-  .recipes li > form { grid-column: 5; }
-  .recipes li > :is(form, .button):last-child { grid-column: 6; justify-self: end; }
+  .recipes li > :is(form, .button) { grid-column: 5; justify-self: end; }
   .rows .brew { background: none; }
 
   .facts { grid-template-columns: 1fr 1fr 1fr 2fr; gap: 12px; }
@@ -268,7 +275,7 @@ textarea { padding: 11px 12px; resize: vertical; display: block; field-sizing: c
   .head span:first-child { font-size: inherit; }
   .head i { display: inline; }
   .pour :is(input:not([type=checkbox]), select) { padding: 0 12px; }
-  .pour select { background-image: linear-gradient(45deg, transparent 50%, var(--quiet) 50%), linear-gradient(-45deg, transparent 50%, var(--quiet) 50%); }
+  .pour select { background-size: 5px 5px; background-position: right 15px center, right 10px center; }
   .agitate { min-height: 36px; }
   .agitate input { width: 18px; height: 18px; }
 }

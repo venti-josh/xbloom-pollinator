@@ -5,16 +5,16 @@
 <div class="heading"><h1>Recipes</h1>{{if and .Choosable (not .Unknown)}}<a class="button plain" href="/dials">Dials</a>{{end}}<a class="button" href="/recipes/new">New recipe</a></div>
 {{if .Stale}}<div class="notice"><p>The dials may have changed since the Pi last wrote them.</p>
 {{if .AllKnown}}<form method="post" action="/dial" data-wait="Writing…" data-limit="60" data-show="free"{{if not $.Status.Free}} hidden{{end}}><button>Write all three again</button></form>{{end}}</div>
-{{end}}{{if and .Unknown .Choosable}}<p class="quiet unknown">What’s on {{.Unknown}} isn’t known. <a href="/dials">Choose recipes</a></p>
+{{end}}{{if and .Unknown .Choosable}}<p class="quiet unknown">{{if .Problem}}<a href="/dials">Choose recipes for the dials</a>{{else}}What’s on {{.Unknown}} isn’t known. <a href="/dials">Choose recipes</a>{{end}}</p>
 {{end}}{{if .Unreadable}}<p class="notice" role="alert">The recipes can’t be read from the memory card.</p>
 {{else if not .Rows}}<p class="quiet">No recipes yet. Write one, or bring one in with its xBloom share link.</p>
 {{end}}{{if .Rows}}<ul class="rows recipes">
 {{range $row := .Rows}}<li><div class="what">{{if .Gone}}<span class="name">{{.Name}}</span>{{else}}<a class="name" href="/recipes/{{.ID}}">{{.Name}}</a>{{end}}{{range .Dials}} <span class="letter"><span class="unseen">Dial </span>{{.}}</span>{{end}}
-{{with .Trouble}}<span class="trouble">{{.}}</span>{{end}}{{with .Note}}<span class="note">{{.}}</span>{{end}}</div>
+{{with .Trouble}}<span class="trouble">{{.}}</span>{{end}}{{with .Note}}<div class="note">{{.}}{{if $row.Update}}
+<form method="post" action="/dial" data-wait="Writing…" data-limit="60" data-show="free"{{if not $.Status.Free}} hidden{{end}}>{{range $row.Update}}<input type="hidden" name="{{.}}" value="{{$row.ID}}">{{end}}<button class="inline">Update</button></form>{{end}}</div>{{end}}</div>
 {{if .Dose}}{{template "numbers" .}}{{end}}
 {{if .Gone}}{{template "getback" .ID}}
-{{else}}{{if .Update}}<form method="post" action="/dial" data-wait="Writing…" data-limit="60" data-show="free"{{if not $.Status.Free}} hidden{{end}}>{{range .Update}}<input type="hidden" name="{{.}}" value="{{$row.ID}}">{{end}}<button>Update</button></form>
-{{end}}{{if not .Trouble}}<a class="button brew" href="/recipes/{{.ID}}/brew" aria-label="Brew {{.Name}}" data-show="free"{{if not $.Status.Free}} hidden{{end}}>Brew</a>{{end}}{{end}}</li>
+{{else if not .Trouble}}<a class="button brew" href="/recipes/{{.ID}}/brew" aria-label="Brew {{.Name}}" data-show="free"{{if not $.Status.Free}} hidden{{end}}>Brew</a>{{end}}</li>
 {{end}}</ul>
 {{end}}</section>
 {{with .Deleted}}<details class="deleted"><summary>Deleted recipes ({{len .}})</summary>

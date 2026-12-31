@@ -60,10 +60,15 @@ var assets = sync.OnceValue(func() map[string]string {
 // asset is the address of a static file, which changes with what is in it.
 func asset(name string) string { return assets()[name] }
 
-// tie keeps a number and its unit on one line.
-func tie(s string) string { return units.ReplaceAllString(s, "$1\u00a0$2") }
+// tie keeps a number and its unit on one line, and a range.
+func tie(s string) string {
+	return ranges.ReplaceAllString(units.ReplaceAllString(s, "$1\u00a0$2"), "from\u00a0$1\u00a0to\u00a0$2")
+}
 
-var units = regexp.MustCompile(`([0-9]) (g|ml|ml/s|°C|s)\b`)
+var (
+	units  = regexp.MustCompile(`([0-9]) (g|ml|ml/s|°C|s)\b`)
+	ranges = regexp.MustCompile(`from ([0-9.]+) to ([0-9.]+)`)
+)
 
 type server struct {
 	svc    *core.Service

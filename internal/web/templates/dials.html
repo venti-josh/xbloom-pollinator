@@ -8,8 +8,8 @@
 <option value="">{{if .Known}}Keep {{.Row.Name}}{{else}}Choose a recipe{{end}}</option>
 {{range $.Body.Recipes}}{{if not .Trouble}}<option value="{{.ID}}"{{if eq .ID $slot.Chosen}} selected{{end}}>{{.Name}}</option>
 {{end}}{{end}}</select></label>
-{{end}}<button class="primary">Write all three</button>
-<p class="quiet">The machine takes all three at once. Nothing is brewed.</p>
+{{end}}<p class="quiet hint">The machine takes all three at once. Nothing is brewed.</p>
+<button class="primary">Write all three</button>
 </form>{{end}}
 </main>
 {{template "bottom" .}}{{end}}

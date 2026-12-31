@@ -44,7 +44,7 @@
 {{end}}{{with .Imported}}<input type="hidden" name="imported" value="{{.}}">
 {{end}}{{with .Text "name" "Name"}}<input class="title"{{template "attributes" .}} aria-label="Name" placeholder="Name" value="{{.Value}}" autocomplete="off">{{end}}
 {{template "errors" .Errors "name"}}<div class="facts">
-{{template "input" .Number "dose" "Dose, g"}}
+{{template "input" .Number "dose" "Dose g"}}
 {{template "input" .Number "grind" "Grind"}}
 {{template "choose" .RPM}}
 {{template "choose" .Cup}}
