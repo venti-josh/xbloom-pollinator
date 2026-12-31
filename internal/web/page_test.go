@@ -21,7 +21,7 @@ import (
 func TestHome(t *testing.T) {
 	site(t, func(r *rig) {
 		page := r.get("/")
-		r.wantWords(page, "Connected", "Ready to brew", "On the dials", "What’s on A, B and C isn’t known", "Choose recipes", "four", "15 g", "240 ml", "grind 60", "Let the xBloom app connect")
+		r.wantWords(page, "Ready to brew", "What’s on dials A, B and C isn’t known", "Choose recipes", "four", "15 g", "240 ml", "grind 60", "Let the xBloom app connect")
 		r.wantNoWords(page, "Try now", "Take it back")
 		r.getStatus("/nothing", http.StatusNotFound)
 	})
@@ -32,15 +32,15 @@ func TestStatusNeverClaimsAConnection(t *testing.T) {
 		r.m.PowerOff()
 		page := r.get("/")
 		r.wantWords(page, "Connecting…")
-		r.wantNoWords(page, "Connected", "Ready")
+		r.wantNoWords(page, "Ready")
 		r.clock.Advance(time.Minute)
 		page = r.get("/")
 		r.wantWords(page, "Machine off or asleep", "Try now")
-		r.wantNoWords(page, "Connected", "Ready", "Cancel")
+		r.wantNoWords(page, "Ready", "Cancel")
 		r.m.PowerOn()
 		r.post("/acquire", url.Values{})
 		r.clock.Advance(3 * time.Second)
-		r.wantWords(r.get("/"), "Connected", "Ready to brew")
+		r.wantWords(r.get("/"), "Ready to brew")
 	})
 }
 
@@ -50,11 +50,11 @@ func TestReleaseAndTakeBack(t *testing.T) {
 		form := r.consent("one")
 		page := r.follow("/release", url.Values{})
 		r.wantWords(page, "The xBloom app has it", "Since 14:02, until 16:02", "Take it back")
-		r.wantNoWords(page, "Connected", "Let the xBloom app connect")
+		r.wantNoWords(page, "Ready to brew", "Let the xBloom app connect")
 		r.wantWords(r.follow("/brew", form), "The xBloom app has it", "Take it back")
 		r.post("/acquire", url.Values{})
 		r.clock.Advance(3 * time.Second)
-		r.wantWords(r.get("/"), "Connected")
+		r.wantWords(r.get("/"), "Ready to brew")
 	})
 }
 
@@ -79,18 +79,50 @@ func TestDial(t *testing.T) {
 		}
 		r.putOnDial("one", "two", "three")
 		page = r.get("/")
-		r.wantWords(page, "A one", "B two", "C three")
-		r.wantNoWords(page, "Unknown", "Write all three again")
+		r.wantWords(page, "one Dial A", "two Dial B", "three Dial C")
+		r.wantNoWords(page, "known", "Write all three again")
 
 		r.post("/dial", url.Values{"b": {"four"}})
-		r.wantWords(r.get("/"), "A one", "B four", "C three")
+		r.wantWords(r.get("/"), "one Dial A", "four Dial B", "three Dial C")
 		r.wantWords(r.follow("/dial", url.Values{"b": {"none"}}), core.ErrNoRecipe.Message)
 
 		form := r.opened("one")
 		form.Set("dose", "16")
 		r.post("/recipes/one", form)
 		r.delete("three")
-		r.wantWords(r.get("/"), "Edited since. This dial has the older version", "Update", "Deleted from your recipes", "Get it back")
+		r.wantWords(r.get("/"), "Edited since. Dial A has the older version", "Update", "Deleted from your recipes", "Get it back")
+	})
+}
+
+// Every recipe is in the list once, whatever dials it is on, and those on a dial
+// come first.
+func TestOneListOfRecipes(t *testing.T) {
+	site(t, func(r *rig) {
+		r.putOnDial("two", "one", "two")
+		page := r.get("/")
+		r.wantWords(page, "two Dial A Dial C 15 g", "one Dial B 15 g")
+		for _, id := range []string{"one", "two", "three", "four"} {
+			if n := strings.Count(page, `href="/recipes/`+id+`/brew"`); n != 1 {
+				r.Errorf("%s has %d Brew buttons", id, n)
+			}
+		}
+		if at := strings.Index; at(page, `"/recipes/two"`) > at(page, `"/recipes/one"`) || at(page, `"/recipes/one"`) > at(page, `"/recipes/four"`) {
+			r.Error("the list is not in the order of the dials")
+		}
+
+		// Update writes the new version to every dial that has the old one.
+		r.change("two", 14)
+		page = r.get("/")
+		r.wantWords(page, "Edited since. Dials A and C have the older version.")
+		form := url.Values{}
+		for _, field := range regexp.MustCompile(`name="([abc])" value="two"`).FindAllStringSubmatch(page, -1) {
+			form.Set(field[1], "two")
+		}
+		if len(form) != 2 {
+			r.Errorf("Update sends %v", form)
+		}
+		r.post("/dial", form)
+		r.wantNoWords(r.get("/"), "Edited since", "Update")
 	})
 }
 
@@ -112,7 +144,12 @@ func TestStaleDial(t *testing.T) {
 
 func TestSettings(t *testing.T) {
 	site(t, func(r *rig) {
-		r.post("/settings", url.Values{"agents": {"off"}})
+		if to := r.post("/settings", url.Values{"agents": {"off"}}); to != "/settings" {
+			r.Errorf("sent to %s", to)
+		}
+		if page := r.get("/settings"); !strings.Contains(page, `aria-checked="false"`) {
+			r.Error("the switch is still on")
+		}
 		if got := r.svc.Settings(); got.AgentStartEnabled || got.ReleaseHours != 2 {
 			r.Errorf("settings = %+v", got)
 		}
@@ -133,10 +170,42 @@ func TestStateFileTrouble(t *testing.T) {
 	site(t, func(r *rig) {
 		must(r.T, os.Chmod(filepath.Dir(r.state), 0o500))
 		defer os.Chmod(filepath.Dir(r.state), 0o700)
-		page := r.follow("/settings", url.Values{"hours": {"4"}})
-		r.wantWords(page, core.ErrNotSaved.Message)
-		if n := strings.Count(words(page), core.ErrNotSaved.Message); n != 1 {
-			r.Errorf("it says so %d times", n)
+		// The page with the recipes also has it as a problem that lasts.
+		for path, form := range map[string]url.Values{"/settings": {"hours": {"4"}}, "/release": {}} {
+			page := r.follow(path, form)
+			r.wantWords(page, core.ErrNotSaved.Message)
+			if n := strings.Count(words(page), core.ErrNotSaved.Message); n != 1 {
+				r.Errorf("after %s it says so %d times", path, n)
+			}
+		}
+	})
+}
+
+// What is on the dials is known without the library, and without a file.
+func TestDialsWithoutTheLibrary(t *testing.T) {
+	site(t, func(r *rig) {
+		r.putOnDial("one", "two", "three")
+		must(r.T, os.WriteFile(filepath.Join(r.dir, "one.yaml"), []byte("name: [\n"), 0o600))
+		page := r.get("/")
+		r.wantWords(page, "one Dial A This file can’t be read.", "two Dial B 15 g")
+		if strings.Contains(page, "/recipes/one/brew") || strings.Count(page, `href="/recipes/one"`) != 1 {
+			r.Error("a recipe that cannot be read has a Brew button, or is there twice")
+		}
+		must(r.T, os.Chmod(r.dir, 0))
+		defer os.Chmod(r.dir, 0o700)
+		page = r.get("/")
+		r.wantWords(page, "The recipes can’t be read", "Dial A", "Dial B", "Dial C")
+		r.wantNoBrew(page)
+	})
+}
+
+// A page out of the browser's memory would show a switch or a dial as it was.
+func TestPagesThatAreReadAnew(t *testing.T) {
+	site(t, func(r *rig) {
+		for _, path := range []string{"/", "/dials", "/settings", "/recipes/one/brew"} {
+			if !regexp.MustCompile(`<main [^>]*data-fresh`).MatchString(r.get(path)) {
+				r.Errorf("%s may be old", path)
+			}
 		}
 	})
 }
@@ -177,7 +246,7 @@ func TestEmptyLibrary(t *testing.T) {
 
 func TestSaveNew(t *testing.T) {
 	site(t, func(r *rig) {
-		r.wantWords(r.get("/recipes/new"), "Name", "Dose", "Pour 1", "Pour 2")
+		r.wantWords(r.get("/recipes/new"), "Dose", "Pour 1", "Pour 2")
 		if to := r.post("/recipes", recipeForm("Morning")); to != "/" {
 			r.Errorf("sent to %s", to)
 		}
@@ -241,7 +310,7 @@ func TestPoursWithoutScript(t *testing.T) {
 		form.Set("do", "remove:0")
 		page := r.follow("/recipes/one", form)
 		r.wantNoWords(page, "Pour 2")
-		if !strings.Contains(page, `name="pours[0].volume" value="190"`) {
+		if !strings.Contains(page, `name="pours[0].volume" aria-label="Water, ml" value="190"`) {
 			r.Error("the wrong pour was removed")
 		}
 		if len(r.recipe("one").Pours) != 2 {
@@ -426,7 +495,7 @@ func TestImport(t *testing.T) {
 		if !strings.Contains(page, `value="25"`) || !strings.Contains(page, `action="/recipes"`) {
 			r.Error("the editor is not filled in")
 		}
-		if at := strings.Index(page, about); at < strings.Index(page, "<legend>Pour 1") || at > strings.Index(page, "<legend>Pour 2") || strings.Count(page, about) != 1 {
+		if at := strings.Index(page, about); at < strings.Index(page, `<legend class="unseen">Pour 1`) || at > strings.Index(page, `<legend class="unseen">Pour 2`) || strings.Count(page, about) != 1 {
 			r.Error("what is about the first pour is not inside it, once")
 		}
 		notes := func(page string) string {
@@ -453,7 +522,7 @@ func TestImport(t *testing.T) {
 		page = r.follow("/recipes", form)
 		r.wantWords(page, "Nothing was saved")
 		r.wantNoWords(page, "are gone")
-		if strings.Index(page, about) < strings.Index(page, "<legend>Pour 2") {
+		if strings.Index(page, about) < strings.Index(page, `<legend class="unseen">Pour 2`) {
 			r.Error("the warning did not go with its pour")
 		}
 
@@ -524,6 +593,9 @@ func TestAPI(t *testing.T) {
 // Everything a page asks for is on the Pi.
 func TestNothingFromElsewhere(t *testing.T) {
 	site(t, func(r *rig) {
+		for _, name := range regexp.MustCompile(`url\(([^)]+)\)`).FindAllStringSubmatch(r.get("/static/app.css"), -1) {
+			r.get("/static/" + name[1]) // the pictures only the style asks for
+		}
 		page := r.get("/")
 		for _, attribute := range []string{`src="`, `href="`} {
 			for _, part := range strings.Split(page, attribute)[1:] {
@@ -587,7 +659,7 @@ func TestDeletedRecipeOnADial(t *testing.T) {
 
 func TestReleaseTimeWords(t *testing.T) {
 	site(t, func(r *rig) {
-		r.wantWords(r.get("/"), "Take the machine back after", "2 hours", "I say so")
-		r.wantNoWords(r.get("/"), "No limit", "Give the xBloom app")
+		r.wantWords(r.get("/settings"), "Take the machine back from the xBloom app after", "2 hours", "I say so")
+		r.wantNoWords(r.get("/settings"), "No limit", "Give the xBloom app")
 	})
 }

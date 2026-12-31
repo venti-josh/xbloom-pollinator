@@ -147,11 +147,11 @@ async function part(selector) {
   } catch { /* the status says so */ }
 }
 
-// refresh brings the dials up to date when somebody else has written them.
+// refresh brings the list with the dials up to date when somebody else has written them.
 async function refresh() {
-  if (!$('#dial') || $('#dial details[open]')) return;
+  if (!$('#dial')) return;
   const next = await part('#dial');
-  if (!next || !$('#dial') || $('#dial details[open]')) return;
+  if (!next || !$('#dial')) return;
   $('#dial').replaceWith(next);
   paint();
 }
@@ -320,13 +320,22 @@ function number() {
   count();
 }
 
+// offer has Save in the page once there is something to save, and until then what
+// is about the recipe as it is saved.
+function offer() {
+  const actions = $('#actions');
+  if (!actions) return; // a new recipe, or one with changes from before
+  actions.hidden = !clean;
+  $('#save').hidden = clean;
+}
+
 function touched() {
   clean = false;
-  const actions = $('#actions'); // they are about the recipe as it is saved
-  if (actions) actions.hidden = true;
+  offer();
 }
 
 if (recipe) {
+  offer();
   recipe.addEventListener('input', () => { touched(); count(); });
   recipe.addEventListener('click', e => {
     const button = e.target.closest('[name=do]');
@@ -348,4 +357,15 @@ if (recipe) {
     touched();
   });
   addEventListener('beforeunload', e => { if (!clean) e.preventDefault(); });
+}
+
+// A menu closes like one.
+const menu = $('.menu');
+if (menu) {
+  document.addEventListener('click', e => { if (!menu.contains(e.target)) menu.open = false; });
+  menu.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || !menu.open) return;
+    menu.open = false;
+    $('summary', menu).focus();
+  });
 }

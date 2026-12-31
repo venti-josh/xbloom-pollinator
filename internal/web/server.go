@@ -60,10 +60,15 @@ var assets = sync.OnceValue(func() map[string]string {
 // asset is the address of a static file, which changes with what is in it.
 func asset(name string) string { return assets()[name] }
 
-// tie keeps a number and its unit on one line.
-func tie(s string) string { return units.ReplaceAllString(s, "$1\u00a0$2") }
+// tie keeps a number and its unit on one line, and a range.
+func tie(s string) string {
+	return ranges.ReplaceAllString(units.ReplaceAllString(s, "$1\u00a0$2"), "from\u00a0$1\u00a0to\u00a0$2")
+}
 
-var units = regexp.MustCompile(`([0-9]) (g|ml|ml/s|°C|s)\b`)
+var (
+	units  = regexp.MustCompile(`([0-9]) (g|ml|ml/s|°C|s)\b`)
+	ranges = regexp.MustCompile(`from ([0-9.]+) to ([0-9.]+)`)
+)
 
 type server struct {
 	svc    *core.Service
@@ -118,6 +123,8 @@ func New(svc *core.Service, lib *library.Library, owner *link.Owner, options ...
 	mux := http.NewServeMux()
 	for pattern, h := range map[string]http.HandlerFunc{
 		"GET /{$}":                   s.home,
+		"GET /dials":                 s.dials,
+		"GET /settings":              s.showSettings,
 		"GET /recipes/new":           s.newRecipe,
 		"GET /recipes/{id}":          s.editRecipe,
 		"GET /recipes/{id}/brew":     s.confirm,
@@ -218,6 +225,7 @@ type page struct {
 	Title   string
 	Notice  notice
 	Status  Status
+	Home    bool   // the page with the recipes, from which the settings are reached
 	Card    bool   // the page shows the status, and not only the bar with Cancel
 	Editing bool   // Cancel takes along what was typed
 	Asking  bool   // a brew can be sent from this page, so it has Cancel from the start

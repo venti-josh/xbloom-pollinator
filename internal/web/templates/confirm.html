@@ -1,11 +1,11 @@
-{{define "confirm"}}{{template "top" .}}<main class="narrow confirming" data-fresh>
+{{define "confirm"}}{{template "top" .}}<main class="narrow brief" data-fresh>
 <header class="bar">{{template "back"}}</header>
 {{template "status" .}}
 {{template "notice" .}}<p id="said" class="notice" role="alert" hidden></p>
 {{with .Body}}<section id="confirm" class="confirm" data-ready="{{.Ready}}" data-free="{{.Shown}}"{{if not .Shown}} hidden{{end}}>
-{{if .Shown}}<h2 class="big-name">{{.Row.Name}}</h2>
+{{if .Shown}}<h1 class="big-name">{{.Row.Name}}</h1>
 {{if .Trouble}}<p class="notice" role="alert">{{.Trouble}} <a href="/recipes/{{.Row.ID}}">Open it</a></p>
-{{else}}<dl class="facts">
+{{else}}<dl class="sums">
 <div><dt>Coffee</dt><dd>{{.Row.Dose}}</dd></div>
 <div><dt>Water</dt><dd>{{.Row.Water}}</dd></div>
 <div><dt>Grind</dt><dd>{{.Row.GrindSize}}</dd></div>

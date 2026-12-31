@@ -1,0 +1,13 @@
+{{define "settings"}}{{template "top" .}}<main class="narrow" data-fresh>
+<header class="bar">{{template "back"}}</header>
+{{template "notice" .}}<h1>Settings</h1>
+{{with .Body}}<ul class="rows" id="settings">
+<li><span class="what" id="agents">Agents may start a brew</span>
+<form method="post" action="/settings"><button class="switch" role="switch" aria-checked="{{.Agents}}" aria-labelledby="agents" name="agents" value="{{if .Agents}}off{{else}}on{{end}}"><span></span></button></form></li>
+<li><label class="what" for="hours">Take the machine back from the xBloom app after</label>
+<form method="post" action="/settings" data-auto><select id="hours" name="hours">
+{{range .Hours}}<option value="{{.Hours}}"{{if .Selected}} selected{{end}}>{{.Text}}</option>
+{{end}}</select><noscript><button>Save</button></noscript></form></li>
+</ul>{{end}}
+</main>
+{{template "bottom" .}}{{end}}

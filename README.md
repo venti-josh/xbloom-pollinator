@@ -164,8 +164,10 @@ brew that is already pouring goes on at the machine.
   your taste, or reads one from a share link. Check an
   imported recipe before you brew it: some of its values are our reading of
   xBloom's format.
-- **History**, on a recipe's page, has its earlier versions. Deleted recipes can
-  be brought back.
+- **A, B or C** beside a recipe is the dial it is on. **Dials** changes that.
+- **History**, in the menu on a recipe's page, has its earlier versions. Deleted
+  recipes can be brought back.
+- **The icon at the top right** opens the settings.
 
 ### Stop it at the machine
 
@@ -188,7 +190,7 @@ were.
 
 The machine can't tell the Pi what is on the dials. The page shows what the Pi
 wrote last. If you change the dials with the xBloom app, the page does not know.
-**Write all three** puts that right.
+**Write all three**, under **Dials**, puts that right.
 
 Writing the dials never starts a brew.
 

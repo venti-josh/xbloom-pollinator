@@ -240,7 +240,7 @@ func TestBrewThatWentWrong(t *testing.T) {
 			page := r.get("/")
 			const text = "The link dropped while it was brewing, so it may still be pouring. Stop it at the machine."
 			r.wantWords(page, text, "link lost", "Cancel")
-			r.wantNoWords(page, "Connected", core.ErrMayBeBrewing.Message, "Link lost during brew") // that is the same news
+			r.wantNoWords(page, "Ready to brew", core.ErrMayBeBrewing.Message, "Link lost during brew") // that is the same news
 			r.wantNotice(r.follow("/cancel", url.Values{}))
 			r.clock.Advance(time.Hour)
 			r.wantNoWords(r.get("/"), text, "Cancel")
