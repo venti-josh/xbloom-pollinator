@@ -532,7 +532,7 @@ func (r *runner) onState(s protocol.State) {
 		r.stateNote = ""
 	}
 	// A state from just before the frame does not answer it.
-	if !(r.sentNote == NoteBrew && s == protocol.Armed || r.sentNote == NotePresets && s == protocol.Idle) {
+	if !(r.sentNote == NoteBrew && s == protocol.Armed || r.sentNote == NotePresets && (s == protocol.Idle || s == protocol.AutoSelector)) {
 		r.sentNote, r.priorNote = "", ""
 	}
 }

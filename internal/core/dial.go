@@ -311,12 +311,14 @@ func atEase(s protocol.State) bool { return s == protocol.Idle || s == protocol.
 
 // send never depends on the caller. A connection that has replaced the one the
 // write began on gets nothing, nor does a machine that someone has begun to use.
+// One that reports its five minutes of rest between two presets gets the others:
+// half a set would leave it stuck.
 func (w *presetWrite) send(frame []byte, wait func(protocol.Event) bool, timeout time.Duration) error {
 	if !w.s.sameLink(w.link) {
 		return link.ErrLinkLost
 	}
 	switch s := w.s.owner.Status().Machine.State; {
-	case atEase(s), s == protocol.SavingPresets, s == protocol.Loading:
+	case atEase(s), s == protocol.SavingPresets, s == protocol.Loading, s == protocol.Resting:
 	default:
 		return errByHand
 	}

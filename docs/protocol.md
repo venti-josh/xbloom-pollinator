@@ -361,7 +361,6 @@ and untested.
 | `0x9E46` | 40518 | 01 | **start a brew** | `01` |
 | `0x9E47` | 40519 | 01 | cancel a brew | `01` |
 | `0x2CF6` | 11510 | 02 | write one dial preset | below |
-| `0x2CF7` | 11511 | 02 | switch Pro / Auto mode | below |
 
 Sources: [B protocol.py], [A load-sequence.md], [A brew-control.md],
 [A easy-mode-slots.md].
@@ -395,6 +394,7 @@ temperature.
 | 2500 to 2505 | dripper left, right, vibrate, left one step, right one step, stop | `01` |
 | 40516 | advance a recipe step (Easy mode) | none given |
 | 4512, 4513 | make tea, send tea recipe | not documented |
+| 11511 | switch Pro / Auto mode | [below](#dial-presets) |
 
 [A README.md], [A brew-control.md], [A grinder-control.md],
 [A dripper-scale.md].

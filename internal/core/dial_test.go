@@ -504,6 +504,117 @@ func (r *rig) brewed() {
 	r.wantState(protocol.AutoSelector)
 }
 
+// recorded has the answers to the presets come when, and in the order in which,
+// they came to the xBloom app (docs/protocol.md, "What the app does").
+func (r *rig) recorded() {
+	acks := 0
+	after := func(d time.Duration) { <-r.clock.NewTimer(d).C() }
+	r.filter(func(b []byte) [][]byte {
+		switch {
+		case commandCode(b) == cmdPreset:
+			acks++
+			after(500 * time.Millisecond)
+		case stateOf(b) == 0x43:
+			return nil // comes later
+		case commandCode(b) == 0x2CF8:
+			after(400 * time.Millisecond)
+			return [][]byte{stateReport(0x43), b}
+		case stateOf(b) == 0x25:
+			after(500 * time.Millisecond)
+		case stateOf(b) == 0x41 && acks == 3:
+			after(3500 * time.Millisecond)
+		}
+		return [][]byte{b}
+	})
+}
+
+func TestPutOnDialAsRecordedFromTheApp(t *testing.T) {
+	service(t, func(r *rig) {
+		r.recorded()
+		r.connect()
+		began := r.clock.Now()
+		r.put("one", "two", "three").want(nil)
+		r.wantState(protocol.AutoSelector)
+		r.wantDial(false, "one", "two", "three")
+		if took := r.clock.Now().Sub(began); took < 5900*time.Millisecond {
+			t.Errorf("over after %v, before the machine was at rest", took)
+		}
+		var at []time.Duration
+		for _, f := range r.m.Frames() {
+			if commandCode(f.Frame) == cmdPreset {
+				at = append(at, f.At.Sub(began).Truncate(100*time.Millisecond))
+			}
+		}
+		if len(at) != 3 || at[1]-at[0] < 500*time.Millisecond || at[2]-at[1] < 500*time.Millisecond {
+			t.Errorf("presets at %v", at)
+		}
+	})
+}
+
+// Half a set would leave the machine stuck, so what it reports by itself between
+// two presets does not stop the write.
+func TestAReportBetweenTwoPresets(t *testing.T) {
+	for _, code := range []byte{0x0A, 0x1D} {
+		service(t, func(r *rig) {
+			first := true
+			r.filter(func(b []byte) [][]byte {
+				switch {
+				case stateOf(b) == 0x43: // the real one says so only after the third
+					return nil
+				case commandCode(b) == cmdPreset && first:
+					first = false
+					return [][]byte{stateReport(code), b}
+				}
+				return [][]byte{b}
+			})
+			r.connect()
+			r.put("one", "two", "three").want(nil)
+			r.wantDial(false, "one", "two", "three")
+		})
+	}
+}
+
+// A rest report from just before the first preset does not say that it is over.
+func TestNoteAfterALateRestReport(t *testing.T) {
+	service(t, func(r *rig) {
+		r.filter(func(b []byte) [][]byte {
+			switch {
+			case commandCode(b) == cmdPreset:
+				return [][]byte{stateReport(0x41)}
+			case stateOf(b) == 0x43:
+				return nil
+			}
+			return [][]byte{b}
+		})
+		r.connect()
+		c := r.put("one", "two", "three")
+		r.clock.Advance(time.Second)
+		r.m.DropLink()
+		c.want(ErrPresetsNotSaved)
+		if got := r.o.Status().Note; got != "Link lost while saving presets" {
+			t.Errorf("note = %q", got)
+		}
+	})
+}
+
+// A write that sends nothing does not clear up a doubt from before.
+func TestStaleStaysStaleWhenNothingWasSent(t *testing.T) {
+	connected(t, func(r *rig) {
+		r.put("one", "two", "three").want(nil)
+		must(t, r.s.change(func(st *state) { st.Dial.Stale = true }))
+		r.s.mu.Lock()
+		r.s.unsaved = true // so that it is written again, and can be held
+		r.s.mu.Unlock()
+		held, release := r.holdWrite(1)
+		c := r.put("four", "", "")
+		r.until(held, time.Minute)
+		r.setState(0x22)
+		release()
+		c.want(ErrNotReady)
+		r.wantDial(true, "one", "two", "three")
+	})
+}
+
 func TestPutOnDialWhileTheMachineShowsLoading(t *testing.T) {
 	for _, brewed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("brewed before %v", brewed), func(t *testing.T) {
