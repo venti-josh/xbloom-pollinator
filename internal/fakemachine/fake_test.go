@@ -200,9 +200,6 @@ func TestLoadInAutoModeAndCancelFromArmed(t *testing.T) {
 		if len(got) != 2 || got[0].Kind != protocol.KindAck || got[0].Cmd != 0x9E47 || got[1].Kind != protocol.KindState || fmt.Sprintf("%02x", got[1].Raw) != rest {
 			t.Errorf("after cancel: %+v, want an acknowledgement and state %s", got, rest)
 		}
-		if r.m.Auto() != auto {
-			t.Error("the mode changed")
-		}
 		r.write(protocol.Commit())
 		r.wantStates("")
 	}
@@ -384,8 +381,8 @@ func TestPresets(t *testing.T) {
 	r := newRig(t)
 	r.connect()
 	frames := presets(t)
-	r.write(protocol.SetMode(false), frames[0], frames[1])
-	r.wantStates("01 43")
+	r.write(frames[0], frames[1])
+	r.wantStates("43")
 	if r.m.Presets()[0] != nil {
 		t.Error("an incomplete set was stored")
 	}
@@ -395,11 +392,6 @@ func TestPresets(t *testing.T) {
 		if !bytes.Equal(p, frames[i]) {
 			t.Errorf("preset %d = % x, want % x", i, p, frames[i])
 		}
-	}
-	r.write(protocol.SetMode(true))
-	r.wantStates("41")
-	if !r.m.Auto() {
-		t.Error("not in Auto mode")
 	}
 }
 
@@ -412,8 +404,8 @@ func TestPresetsOfAnotherCup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.write(protocol.SetMode(false), frames[0], frames[1], frames[2])
-	r.wantStates("01 43 25 01")
+	r.write(frames[0], frames[1], frames[2])
+	r.wantStates("43 25 01")
 	for i, p := range r.m.Presets() {
 		if !bytes.Equal(p, frames[i]) {
 			t.Errorf("preset %d = % x, want % x", i, p, frames[i])
@@ -430,8 +422,8 @@ func TestPresetsWithBypassAndASinglePour(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.write(protocol.SetMode(false), frames[0], frames[1], frames[2])
-	r.wantStates("01 43 25 01")
+	r.write(frames[0], frames[1], frames[2])
+	r.wantStates("43 25 01")
 	if !bytes.Equal(r.m.Presets()[2], frames[2]) {
 		t.Error("it was not stored as written")
 	}
@@ -475,7 +467,7 @@ func TestIncompletePresetSetStaysStuckUntilAllThreeAreWritten(t *testing.T) {
 	r.m.DropAfter(2)
 	r.write(frames[0], frames[1])
 	r.connect()
-	r.write(frames[2], protocol.StatusQuery(), protocol.SetMode(false))
+	r.write(frames[2], protocol.StatusQuery())
 	if got := r.states(); strings.Trim(got, "43 ") != "" || got == "" {
 		t.Errorf("states = %q, want only 43", got)
 	}
@@ -488,14 +480,15 @@ func TestIncompletePresetSetStaysStuckUntilAllThreeAreWritten(t *testing.T) {
 	}
 }
 
-func TestPresetsAreRejectedInAutoMode(t *testing.T) {
+// As recorded from the app: it writes in Auto mode, and the machine is back there.
+func TestPresetsInAutoMode(t *testing.T) {
 	r := newRig(t)
 	r.m.StartInAuto()
 	r.connect()
 	r.write(presets(t)...)
-	r.wantStates("41 41 41")
-	if r.m.Presets()[0] != nil {
-		t.Error("stored in Auto mode")
+	r.wantStates("43 25 41")
+	if r.m.Presets()[2] == nil {
+		t.Error("not stored")
 	}
 }
 

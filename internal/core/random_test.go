@@ -48,7 +48,7 @@ func (r *rig) useAtRandom(seed uint64) {
 		if commandCode(b) == cmdCommit {
 			byHand.Store(false)
 		}
-		for _, bad := range []uint16{cmdRecipe, cmdPreset, cmdMode} {
+		for _, bad := range []uint16{cmdRecipe, cmdPreset} {
 			if commandCode(b) == bad && r.m.Brewing() {
 				r.Errorf("sent %#04x into a brew", bad)
 			}

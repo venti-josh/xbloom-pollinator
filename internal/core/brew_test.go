@@ -26,7 +26,7 @@ func TestBrew(t *testing.T) {
 				r.set(func(b *fakemachine.Behavior) { b.CommitWaits = starts == 1 })
 				r.brew("one").want(nil)
 				r.wantSent(1, starts, 0)
-				if r.m.Starts() != 1 || count(r.codes(0), cmdMode) != 0 {
+				if r.m.Starts() != 1 {
 					t.Fatalf("starts = %d, sent %#04x", r.m.Starts(), r.codes(0))
 				}
 				a := r.wantOutcome(Running)

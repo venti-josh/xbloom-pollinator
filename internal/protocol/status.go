@@ -95,7 +95,7 @@ const (
 // acknowledged are the commands this project writes.
 var acknowledged = []uint16{
 	cmdSessionStart, cmdStatusQuery, cmdDose, cmdCup, cmdRecipe, cmdRecipeNoGrind,
-	cmdCommit, cmdStart, cmdCancel, cmdPreset, cmdMode,
+	cmdCommit, cmdStart, cmdCancel, cmdPreset,
 }
 
 // ParseNotification reads one frame from the machine; use Split first. It

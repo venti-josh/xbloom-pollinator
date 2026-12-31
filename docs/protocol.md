@@ -361,7 +361,6 @@ and untested.
 | `0x9E46` | 40518 | 01 | **start a brew** | `01` |
 | `0x9E47` | 40519 | 01 | cancel a brew | `01` |
 | `0x2CF6` | 11510 | 02 | write one dial preset | below |
-| `0x2CF7` | 11511 | 02 | switch Pro / Auto mode | below |
 
 Sources: [B protocol.py], [A load-sequence.md], [A brew-control.md],
 [A easy-mode-slots.md].
@@ -395,6 +394,7 @@ temperature.
 | 2500 to 2505 | dripper left, right, vibrate, left one step, right one step, stop | `01` |
 | 40516 | advance a recipe step (Easy mode) | none given |
 | 4512, 4513 | make tea, send tea recipe | not documented |
+| 11511 | switch Pro / Auto mode | [below](#dial-presets) |
 
 [A README.md], [A brew-control.md], [A grinder-control.md],
 [A dripper-scale.md].
@@ -607,7 +607,7 @@ The dose is not sent; only the ratio byte.
 - **Pro mode only,** says [B protocol.py]: in Auto mode (`0x41`) writes are
   rejected. The app does it differently, see below.
 
-Sequence: session start; switch to Pro; wait for state `0x01`; wait 1 s; write
+[B]'s sequence: session start; switch to Pro; wait for state `0x01`; wait 1 s; write
 A, B, C 0.5 s apart; wait for state `0x25` (by way of `0x43`), then `0x01`;
 switch to Auto. A notification with low byte `0xF8` announces the save.
 
@@ -632,18 +632,11 @@ dial:
   type "Other", so the low half is most likely the cup type: 2 Omni, 5 other.
   We send `0x12` or `0x15`, by the recipe's cup.
 
-Our program still switches to Pro mode as [B] describes. Neither way has been
-tried from it on a real machine. The frames are the same; around them:
-
-| | App [I] | Our program, after [B] |
-|---|---|---|
-| before | nothing | session start, Pro mode, wait for `0x01`, 1 s |
-| between slots | waits for each acknowledgement | 0.5 s |
-| done | `0x43`, `0x25`, back at `0x41` | `0x43`, `0x25`, `0x01` |
-| after | nothing | Auto mode |
-
-The app's way is the one seen to work on this machine and firmware (V12.0D.500),
-and it cannot leave the machine in Pro mode.
+**This project's rule:** do what the app does. It is the one way seen to work on
+this machine and firmware (`V12.0D.500`), and it cannot leave the machine in Pro
+mode. Our program sends no preset before the last one is acknowledged, and gives
+up if that takes more than 5 s. It has not been tried from our program on a real
+machine.
 
 PyBloom also has an 11511 form with a one-byte payload, `01` for easy and `02`
 for pro ([A easy-mode-slots.md]). Unverified.
