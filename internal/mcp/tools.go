@@ -104,29 +104,39 @@ type pourJSON struct {
 	Volume  int     `json:"volume,omitempty" jsonschema:"required: water in ml"`
 	Temp    int     `json:"temp,omitempty" jsonschema:"required: water temperature in °C, 40 to 95"`
 	Pattern string  `json:"pattern,omitempty" jsonschema:"required: spiral, ring or center"`
-	Agitate bool    `json:"agitate,omitempty" jsonschema:"shake the dripper; only with spiral"`
+	Agitate bool    `json:"agitate,omitempty" jsonschema:"shake the dripper after the pour; only with spiral"`
 	Pause   int     `json:"pause,omitempty" jsonschema:"seconds to wait after the pour, 0 to 255"`
 	Flow    float64 `json:"flow,omitempty" jsonschema:"required: ml per second, 3.0 to 3.5 in steps of 0.1"`
+	Before  bool    `json:"agitate_before,omitempty" jsonschema:"shake the dripper before the pour; only with spiral"`
+}
+
+type bypassJSON struct {
+	Volume int `json:"volume,omitempty" jsonschema:"required: water in ml, 1 to 127"`
+	Temp   int `json:"temp,omitempty" jsonschema:"required: water temperature in °C, 40 to 95"`
 }
 
 // recipeJSON has the field names of the recipe files, which are also those in a
 // recipe.FieldError. The schema asks for no field, because its refusal would name
 // one problem, where Validate names them all.
 type recipeJSON struct {
-	Name  string     `json:"name,omitempty" jsonschema:"required"`
-	Notes string     `json:"notes,omitempty" jsonschema:"for people to read"`
-	Dose  float64    `json:"dose,omitempty" jsonschema:"required: grams of coffee, whole, 1 to 18"`
-	Grind *int       `json:"grind,omitempty" jsonschema:"required: grind size 1 to 80, or 0 for coffee that is already ground"`
-	Ratio float64    `json:"ratio,omitempty" jsonschema:"water to coffee, 16 for 1:16; leave it out to have it worked out from the pours and the dose"`
-	RPM   int        `json:"rpm,omitempty" jsonschema:"required: rotation speed, 60 to 120 in steps of 10; 0 only if every pour is center"`
-	Cup   string     `json:"cup,omitempty" jsonschema:"omni (the Omni dripper) or other; the machine's dials keep it. Left out, a saved recipe keeps its cup and a new one is omni"`
-	Pours []pourJSON `json:"pours,omitempty" jsonschema:"required: the pours in order, at least 2"`
+	Name   string      `json:"name,omitempty" jsonschema:"required"`
+	Notes  string      `json:"notes,omitempty" jsonschema:"for people to read"`
+	Dose   float64     `json:"dose,omitempty" jsonschema:"required: grams of coffee, whole, 1 to 18"`
+	Grind  *int        `json:"grind,omitempty" jsonschema:"required: grind size 1 to 80, or 0 for coffee that is already ground"`
+	Ratio  float64     `json:"ratio,omitempty" jsonschema:"water to coffee, 16 for 1:16; leave it out to have it worked out from the pours and the dose"`
+	RPM    int         `json:"rpm,omitempty" jsonschema:"required: rotation speed, 60 to 120 in steps of 10; 0 only if every pour is center"`
+	Cup    string      `json:"cup,omitempty" jsonschema:"omni (the Omni dripper) or other; the machine's dials keep it. Left out, a saved recipe keeps its cup and a new one is omni"`
+	Pours  []pourJSON  `json:"pours,omitempty" jsonschema:"required: the pours in order, at least 1"`
+	Bypass *bypassJSON `json:"bypass,omitempty" jsonschema:"water added past the coffee, after the pours; the ratio doesn't count it. Left out, there is none"`
 }
 
 func toJSON(r recipe.Recipe) *recipeJSON {
 	j := &recipeJSON{Name: r.Name, Notes: r.Notes, Dose: r.DoseG, Grind: &r.Grind, Ratio: r.Ratio, RPM: r.RPM, Cup: cmp.Or(r.Cup, recipe.Omni)}
 	for _, p := range r.Pours {
-		j.Pours = append(j.Pours, pourJSON{p.VolumeML, p.TempC, p.Pattern, p.Agitate, p.PauseS, p.FlowRate})
+		j.Pours = append(j.Pours, pourJSON{p.VolumeML, p.TempC, p.Pattern, p.Agitate, p.PauseS, p.FlowRate, p.AgitateBefore})
+	}
+	if b := r.Bypass; b != (recipe.Bypass{}) {
+		j.Bypass = &bypassJSON{b.VolumeML, b.TempC}
 	}
 	return j
 }
@@ -149,7 +159,10 @@ func problems(errs []recipe.FieldError) []problem {
 func (j recipeJSON) recipe() (recipe.Recipe, []recipe.FieldError) {
 	r := recipe.Recipe{Name: oneLine(j.Name), Notes: lines(j.Notes), DoseG: j.Dose, Ratio: j.Ratio, RPM: j.RPM, Cup: j.Cup}
 	for _, p := range j.Pours {
-		r.Pours = append(r.Pours, recipe.Pour{VolumeML: p.Volume, TempC: p.Temp, Pattern: p.Pattern, Agitate: p.Agitate, PauseS: p.Pause, FlowRate: p.Flow})
+		r.Pours = append(r.Pours, recipe.Pour{VolumeML: p.Volume, TempC: p.Temp, Pattern: p.Pattern, Agitate: p.Agitate, AgitateBefore: p.Before, PauseS: p.Pause, FlowRate: p.Flow})
+	}
+	if j.Bypass != nil {
+		r.Bypass = recipe.Bypass{VolumeML: j.Bypass.Volume, TempC: j.Bypass.Temp}
 	}
 	if j.Grind == nil { // 0 is a choice that has to be made
 		return r, append([]recipe.FieldError{{Field: "grind", Message: "Give the grind size, or 0 for coffee that is already ground."}}, r.Validate()...)
@@ -180,8 +193,10 @@ type summaryJSON struct {
 	Revision    string  `json:"revision"`
 	Dose        float64 `json:"dose" jsonschema:"grams of coffee"`
 	Water       int     `json:"water" jsonschema:"ml of all pours together"`
+	Bypass      int     `json:"bypass,omitempty" jsonschema:"ml of bypass water, not in water"`
 	Pours       int     `json:"pours" jsonschema:"how many"`
 	CanBeBrewed bool    `json:"can_be_brewed"`
+	OnlyDial    string  `json:"only_for_a_dial,omitempty" jsonschema:"why a recipe with no problems can't be brewed with start_brew; set_dial_presets takes it"`
 }
 
 type listOut struct {
@@ -193,7 +208,11 @@ func (s *server) listRecipes(context.Context, caller, nothing) (listOut, error) 
 	out := listOut{[]summaryJSON{}}
 	for _, e := range all {
 		r := e.Recipe
-		j := summaryJSON{ID: r.ID, Name: r.Name, Revision: e.Revision, Dose: r.DoseG, Pours: len(r.Pours), CanBeBrewed: e.ParseError == "" && len(e.Problems) == 0}
+		j := summaryJSON{ID: r.ID, Name: r.Name, Revision: e.Revision, Dose: r.DoseG, Bypass: r.Bypass.VolumeML, Pours: len(r.Pours)}
+		if e.ParseError == "" && len(e.Problems) == 0 {
+			j.OnlyDial = r.NoBrew()
+			j.CanBeBrewed = j.OnlyDial == ""
+		}
 		for _, p := range r.Pours {
 			j.Water += p.VolumeML
 		}

@@ -28,11 +28,12 @@
 <a href="/recipes/{{.}}/history">History</a>
 <form method="post" action="/recipes/{{.}}/delete" data-wait="Deleting…"><input type="hidden" name="base" value="{{$.Body.Base}}"><button class="delete">Delete</button></form></div>
 </details>
-<a class="button primary" href="/recipes/{{.}}/brew" data-show="free"{{if not $.Status.Free}} hidden{{end}}>Brew</a>
+{{if not $.Body.NoBrew}}<a class="button primary" href="/recipes/{{.}}/brew" data-show="free"{{if not $.Status.Free}} hidden{{end}}>Brew</a>{{end}}
 </div>
 {{end}}{{end}}<button id="save" class="primary" form="recipe">Save</button>
 <p id="said" class="error" role="alert" hidden></p></header>
-{{template "notice" $}}{{if not (or .ID .Imported)}}<form method="post" action="/import" class="import" data-wait="Asking xBloom…" data-lost="The Pi didn’t answer. Try again.">
+{{template "notice" $}}{{if and .ID (not .Unsaved)}}{{with .NoBrew}}<p class="quiet hint">{{.}}</p>
+{{end}}{{end}}{{if not (or .ID .Imported)}}<form method="post" action="/import" class="import" data-wait="Asking xBloom…" data-lost="The Pi didn’t answer. Try again.">
 <label class="field"><span>Bring one in from xBloom</span><input name="link" value="{{.Link}}" placeholder="Paste a share link" autocomplete="off" inputmode="url" required{{if .LinkErr}} aria-invalid="true" aria-describedby="error-link"{{end}}></label>
 <button>Import</button>
 {{with .LinkErr}}<p class="error" id="error-link">{{.}}</p>{{end}}
@@ -63,12 +64,22 @@
 {{template "cell" .Pause}}
 {{template "pick" .Pattern}}
 {{template "pick" .Flow}}
-<label class="agitate"><input type="checkbox"{{template "attributes" .Agitate}} aria-label="Agitate" value="yes"{{if .Agitate.Value}} checked{{end}}></label>
+{{template "pick" .Agitate}}
 <button class="remove" name="do" value="remove:{{.Index}}" aria-label="Remove this pour" formnovalidate{{if .Only}} hidden{{end}}></button>
 </div>
 {{template "errors" .Errors}}</fieldset>
 {{end}}</div>
-<div class="foot"><button class="plain add" name="do" value="add" formnovalidate>Add a pour</button><output id="total" class="tabular">{{.Total}}</output></div>
+<fieldset class="pour bypass" id="bypass"{{if not .Bypass}} hidden{{end}}>
+<legend class="unseen">Bypass water</legend>
+<input type="hidden" name="bypass" value="{{if .Bypass}}open{{end}}">
+<div class="cells">
+{{template "cell" .Number "bypass.volume" "Bypass water, ml"}}
+{{template "cell" .Number "bypass.temp" "Bypass water, °C"}}
+<span class="quiet">Bypass water</span>
+<button class="remove" name="do" value="nobypass" aria-label="Remove the bypass water" formnovalidate></button>
+</div>
+{{template "errors" .Errors "bypass.volume" "bypass.temp"}}</fieldset>
+<div class="foot"><div><button class="plain add" name="do" value="add" formnovalidate aria-label="Add a pour">+ Pour</button><button class="plain" id="add-bypass" name="do" value="bypass" formnovalidate{{if .Bypass}} hidden{{end}} aria-label="Add bypass water">+ Bypass water</button></div><output id="total" class="tabular">{{.Total}}</output></div>
 </section>
 {{template "notes" .}}</form>
 </main>{{end}}

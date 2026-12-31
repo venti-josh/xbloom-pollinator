@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/binary"
+	"errors"
 	"math"
 	"time"
 
@@ -23,6 +24,9 @@ const ArmTimeout = 10 * time.Second
 func LoadSteps(r recipe.Recipe) ([]Step, error) {
 	if err := check(r); err != nil {
 		return nil, err
+	}
+	if why := r.NoBrew(); why != "" {
+		return nil, errors.New(why)
 	}
 	// No bypass water: its volume and temperature are zero.
 	dose := append(make([]byte, 8), byte(r.DoseG), 0, 0, 0)
@@ -90,6 +94,10 @@ func recipeData(r recipe.Recipe) []byte {
 		segments = append(segments, byte(ml), byte(p.TempC), pattern, agitation,
 			byte(-p.PauseS), 0, rpm, byte(math.Round(p.FlowRate*10)))
 	}
+	// Bypass water is one more segment, with no flow. The ratio leaves it out.
+	if b := r.Bypass; b != (recipe.Bypass{}) {
+		segments = append(segments, byte(b.VolumeML), byte(b.TempC), 0, 0, 0, 0, 0, 0)
+	}
 	grind := byte(r.Grind)
 	if r.Grind == 0 {
 		grind = noGrind
@@ -106,10 +114,13 @@ func recipeData(r recipe.Recipe) []byte {
 func patternBytes(p recipe.Pour) (pattern, agitation byte) {
 	switch p.Pattern {
 	case recipe.Spiral:
-		if p.Agitate {
-			return 2, 2
+		if p.AgitateBefore {
+			agitation |= 1
 		}
-		return 2, 0
+		if p.Agitate {
+			agitation |= 2
+		}
+		return 2, agitation
 	case recipe.Ring:
 		return 1, 0
 	default: // center

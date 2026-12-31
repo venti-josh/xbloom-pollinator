@@ -194,6 +194,10 @@ wrote last. If you change the dials with the xBloom app, the page does not know.
 
 Writing the dials never starts a brew.
 
+A recipe with bypass water or with a single pour can go on a dial, but the page
+can't brew it: nobody has tried yet how the machine takes such a recipe from this
+program. The list says **Dial only** beside it.
+
 ### Give the machine to the xBloom app, and take it back
 
 The machine takes one connection, so the app can't connect while the Pi holds it.
@@ -280,11 +284,12 @@ dose: 15        # grams, 1 to 18
 grind: 60       # 1 to 80, or 0 for coffee that is already ground
 rpm: 120        # 60 to 120, in steps of 10
 # cup: other    # for another cup than the Omni dripper; left out is omni
-pours:          # at least two
+pours:          # at least one
   - volume: 50  # ml
     temp: 92    # °C, 40 to 95
     pattern: spiral   # spiral, ring or center
-    agitate: true     # with spiral only
+    agitate: true     # shake after the pour, with spiral only
+    # agitate_before: true  # shake before the pour, with spiral only
     pause: 30   # seconds after the pour
     flow: 3.0   # ml per second, 3.0 to 3.5
   - volume: 190
@@ -293,6 +298,9 @@ pours:          # at least two
     agitate: false
     pause: 0
     flow: 3.0
+# bypass:       # water added past the coffee; the ratio doesn't count it
+#   volume: 20  # ml, 1 to 127
+#   temp: 85
 ```
 
 A file name is made of small letters, digits and hyphens, and ends in `.yaml`.

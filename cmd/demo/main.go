@@ -239,9 +239,10 @@ func fill(recipes, statePath, state string) error {
 	files := map[string][]byte{}
 	for id, r := range map[string]recipe.Recipe{
 		"morning-v60":    {Name: "Morning V60", DoseG: 15, Grind: 58, RPM: 120, Pours: []recipe.Pour{pour(45, 93, "spiral", true, 30, 3), pour(105, 92, "spiral", false, 15, 3.2), pour(90, 90, "ring", false, 0, 3.2)}},
-		"ethiopia-light": {Name: "Ethiopia, light roast", Notes: "Finer than the others. Good with soft water.", DoseG: 18, Grind: 52, RPM: 100, Pours: []recipe.Pour{pour(54, 95, "spiral", true, 40, 3), pour(120, 94, "spiral", false, 20, 3.5), pour(114, 93, "center", false, 0, 3.5)}},
+		"ethiopia-light": {Name: "Ethiopia, light roast", Notes: "Finer than the others. Good with soft water.", DoseG: 18, Grind: 52, RPM: 100, Pours: []recipe.Pour{{VolumeML: 54, TempC: 95, Pattern: "spiral", AgitateBefore: true, PauseS: 40, FlowRate: 3}, pour(120, 94, "spiral", false, 20, 3.5), pour(114, 93, "center", false, 0, 3.5)}},
 		"decaf-evening":  {Name: "Decaf for the evening", DoseG: 12, Grind: 60, RPM: 90, Pours: []recipe.Pour{pour(36, 90, "spiral", false, 30, 3), pour(144, 88, "ring", false, 0, 3)}},
 		"small-cup":      {Name: "Small cup", DoseG: 8, Grind: 48, RPM: 80, Cup: recipe.OtherCup, Pours: []recipe.Pour{pour(24, 93, "center", false, 25, 3), pour(96, 92, "spiral", false, 0, 3)}},
+		"iced-matcha":    {Name: "Matcha", DoseG: 4, Grind: 0, RPM: 120, Cup: recipe.OtherCup, Pours: []recipe.Pour{pour(60, 80, "spiral", true, 5, 3.5)}, Bypass: recipe.Bypass{VolumeML: 20, TempC: 80}},
 		"shop-ground":    {Name: "Ground at the shop, for guests who like it strong and a little bitter", DoseG: 16, Grind: 0, RPM: 60, Pours: []recipe.Pour{pour(48, 92, "spiral", true, 30, 3), pour(160, 90, "spiral", false, 0, 3)}},
 	} {
 		files[id] = r.YAML()

@@ -620,7 +620,7 @@ func (m *Machine) handle(f protocol.Frame, raw []byte) error {
 		m.send(awake, 0xC1)
 
 	case dose:
-		if len(p) != 13 || p[0] != 1 {
+		if len(p) != 13 || p[0] != 1 || !bytes.Equal(p[1:9], make([]byte, 8)) { // bypass water has not been tried
 			return badPayload
 		}
 		m.dose = int(binary.LittleEndian.Uint32(p[9:]))
@@ -642,6 +642,10 @@ func (m *Machine) handle(f protocol.Frame, raw []byte) error {
 		}
 		if (f.Cmd == recipeNoGrind) != (r.grind == noGrind) {
 			return fmt.Errorf("command %#04x with grind byte %#02x", f.Cmd, r.grind)
+		}
+		// What a real one does with these is not known, so nothing may send them.
+		if r.bypass || r.pours == 1 {
+			return fmt.Errorf("a load with bypass water or a single pour, which has not been tried: % x", p)
 		}
 		m.load(f.Cmd, r)
 
@@ -768,7 +772,11 @@ func (m *Machine) preset(slot int, raw []byte) {
 	m.setState(m.idle())
 }
 
-type recipeBytes struct{ ml, grind, ratio int }
+type recipeBytes struct {
+	ml, grind, ratio int
+	pours            int
+	bypass           bool
+}
 
 // readRecipe reads a recipe payload without its leading 01.
 func readRecipe(b []byte) (recipeBytes, error) {
@@ -793,6 +801,18 @@ func readRecipe(b []byte) (recipeBytes, error) {
 		}
 		if len(pours) < size {
 			return r, bad
+		}
+		if size == pourBytes && pours[7] == 0 {
+			// No flow: bypass water, which the ratio does not count. It has been
+			// seen only at the end, after a pour, with nothing else set.
+			if r.pours == 0 || len(pours) != size || !bytes.Equal(pours[2:], make([]byte, 6)) {
+				return r, bad
+			}
+			r.bypass = true
+			return r, nil
+		}
+		if size == pourBytes {
+			r.pours++
 		}
 		r.ml += int(pours[0])
 		pours = pours[size:]

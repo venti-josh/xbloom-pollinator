@@ -8,6 +8,7 @@ import (
 
 	"github.com/venti-josh/xbloom-pollinator/internal/core"
 	"github.com/venti-josh/xbloom-pollinator/internal/library"
+	"github.com/venti-josh/xbloom-pollinator/internal/recipe"
 )
 
 // What programs on the network can read. Changing something is for the page and
@@ -18,8 +19,14 @@ type apiPour struct {
 	Temp    int     `json:"temp"`
 	Pattern string  `json:"pattern"`
 	Agitate bool    `json:"agitate"`
+	Before  bool    `json:"agitate_before,omitempty"`
 	Pause   int     `json:"pause"`
 	Flow    float64 `json:"flow"`
+}
+
+type apiBypass struct {
+	Volume int `json:"volume"`
+	Temp   int `json:"temp"`
 }
 
 type apiProblem struct {
@@ -37,6 +44,7 @@ type apiEntry struct {
 	RPM      int          `json:"rpm"`
 	Cup      string       `json:"cup,omitempty"` // left out for the Omni dripper
 	Pours    []apiPour    `json:"pours"`
+	Bypass   *apiBypass   `json:"bypass,omitempty"`
 	Problems []apiProblem `json:"problems,omitempty"`
 	Error    string       `json:"error,omitempty"`
 }
@@ -45,7 +53,10 @@ func apiEntryOf(e library.Entry) apiEntry {
 	r := e.Recipe
 	out := apiEntry{ID: r.ID, Name: r.Name, Notes: r.Notes, Dose: r.DoseG, Grind: r.Grind, RPM: r.RPM, Cup: r.Cup, Pours: []apiPour{}}
 	for _, p := range r.Pours {
-		out.Pours = append(out.Pours, apiPour{p.VolumeML, p.TempC, p.Pattern, p.Agitate, p.PauseS, p.FlowRate})
+		out.Pours = append(out.Pours, apiPour{p.VolumeML, p.TempC, p.Pattern, p.Agitate, p.AgitateBefore, p.PauseS, p.FlowRate})
+	}
+	if b := r.Bypass; b != (recipe.Bypass{}) {
+		out.Bypass = &apiBypass{b.VolumeML, b.TempC}
 	}
 	for _, p := range e.Problems {
 		out.Problems = append(out.Problems, apiProblem(p))

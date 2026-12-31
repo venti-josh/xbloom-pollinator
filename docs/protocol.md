@@ -453,9 +453,9 @@ One pour is 8 bytes:
 [B protocol.py] says that only some of these combinations were verified in its
 capture and the rest are extrapolated, without saying which. It gives `00 01`
 for center; the app sends `00 00` [I], and so do we. In the app's writes byte 3
-took the values 0 to 3 with spiral, 0 with ring and 0 with center [I]. That fits
-two bits, 1 for agitation before the pour and 2 for after, as the share links
-have them, but we did not check it against the recipes.
+took the values 0 to 3 with spiral, 0 with ring and 0 with center [I]. It is two
+bits: 1 to agitate before the pour and 2 after it. A recipe whose share link has
+agitation before its first pour only was written with 1 there [I] [X].
 
 **Over 127 ml.** For each full 127 ml while more than 127 remains, emit a 4-byte
 segment `[127, temp, pattern, agitation]`, then one 8-byte segment with the
@@ -470,6 +470,26 @@ ratio cannot exceed 1:25.5. At an exact half, [B] (Python) rounds to even and
 [A]'s Swift rounds up; which the machine accepts is unknown.
 
 The body length is one byte, so the segments cannot exceed 255 bytes.
+
+**Bypass water**, water added past the coffee, is one more segment after the
+pours in a preset the app wrote [I]: volume, temperature, and zero for all the
+rest, so also for the flow. The recipe has one pour of 55 ml and 5 ml of bypass
+water, both at 85 °C, for 11 g of ground coffee, and its share link says the same
+[X]:
+
+```
+37 55 02 00 fb 00 78 23    55 ml, 85 °C, spiral, pause 5 s, 120 rpm, 3.5 ml/s
+05 55 00 00 00 00 00 00    5 ml, 85 °C of bypass water
+fe 32                      no grind, ratio 5.0
+```
+
+The ratio leaves the bypass water out: 55 / 11 is 5.0. The machine took this
+preset four times. More than 127 ml has not been seen, so we allow no more.
+
+To **brew** such a recipe, [B] and [A] put bypass water into the dose command
+`0x1FA6`. We have never seen that with a value, and don't know whether the recipe
+payload then has the segment as well. Nor has a load with a single pour been
+tried. Our program sends neither: it writes such recipes to the dials only.
 
 **Older format.** PyBloom describes a second layout
 (`length | 4-byte steps | 4-byte per-pour data | grind, water × 10`), documented
@@ -488,7 +508,8 @@ to xBloom's published specifications.
 |-------|-------|--------------|
 | dose | 1 to 18 g (the app's maximum) | [A]'s Swift tool allows 1 to 25; PyBloom 4 to 25; pods are fixed at 15 |
 | grind | 1 to 80, or no grind | [A grinder-control.md] mentions some recipes up to 150 |
-| pours | at least 2 | [A]'s Swift tool allows 1 |
+| pours | at least 1 | [B] asks for 2, a bloom and a first pour; [A]'s Swift tool allows 1, and so does the app [I] |
+| bypass water | 1 to 127 ml, 40 to 95 °C | our own: see [Recipe payload](#recipe-payload) |
 | pour volume | 1 to 4000 ml | the upper bound is only a sanity guard |
 | temperature | 40 to 95 °C, whole degrees | the app also has "RT" and "BP" settings, whose bytes are unknown |
 | pattern | spiral, ring, center; agitation with spiral only | |
@@ -586,7 +607,17 @@ dial:
   We send `0x12` or `0x15`, by the recipe's cup.
 
 Our program still switches to Pro mode as [B] describes. Neither way has been
-tried from it on a real machine.
+tried from it on a real machine. The frames are the same; around them:
+
+| | App [I] | Our program, after [B] |
+|---|---|---|
+| before | nothing | session start, Pro mode, wait for `0x01`, 1 s |
+| between slots | waits for each acknowledgement | 0.5 s |
+| done | `0x43`, `0x25`, back at `0x41` | `0x43`, `0x25`, `0x01` |
+| after | nothing | Auto mode |
+
+The app's way is the one seen to work on this machine and firmware (V12.0D.500),
+and it cannot leave the machine in Pro mode.
 
 PyBloom also has an 11511 form with a one-byte payload, `01` for easy and `02`
 for pro ([A easy-mode-slots.md]). Unverified.
@@ -709,10 +740,10 @@ The reply also holds `shareRecipeLink`, ids, a colour and a picture address
 (`shareMemberHead`) [X]. [internal/share/testdata](../internal/share/testdata)
 has its shape with made-up values.
 
-What the import does where our recipe cannot say the same thing: agitation after
-a pour becomes agitate; agitation before a pour and bypass water are left out; a
-tea recipe is refused. An xPod recipe, and any cup type not in the table, becomes one
-for another cup. Agitation, bypass water and an xPod are written in the recipe's notes.
+What the import does where our recipe cannot say the same thing: bypass water
+outside our limits is left out; a tea recipe is refused. An xPod recipe, and any cup
+type not in the table, becomes one for another cup. Bypass water that is left out
+and an xPod are written in the recipe's notes.
 
 ## Unknown
 

@@ -14,11 +14,17 @@ import (
 	"github.com/venti-josh/xbloom-pollinator/internal/fakemachine"
 	"github.com/venti-josh/xbloom-pollinator/internal/link"
 	"github.com/venti-josh/xbloom-pollinator/internal/protocol"
+	"github.com/venti-josh/xbloom-pollinator/internal/recipe"
 )
 
 func (r *rig) wantPresets(ids ...string) {
 	r.Helper()
-	want, err := protocol.SavePresets(testRecipe(ids[0]), testRecipe(ids[1]), testRecipe(ids[2]))
+	r.wantStored(testRecipe(ids[0]), testRecipe(ids[1]), testRecipe(ids[2]))
+}
+
+func (r *rig) wantStored(a, b, c recipe.Recipe) {
+	r.Helper()
+	want, err := protocol.SavePresets(a, b, c)
 	must(r.T, err)
 	got := r.m.Presets()
 	for i := range want {

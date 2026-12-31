@@ -31,6 +31,7 @@ type row struct {
 	Dose, Water, Grind string
 	GrindSize          string
 	Trouble            string // why it cannot be brewed
+	OnlyDial           bool   // it cannot be brewed yet, but can go on a dial
 }
 
 func rowOf(r recipe.Recipe) row {
@@ -43,7 +44,7 @@ func rowOf(r recipe.Recipe) row {
 	if name == "" {
 		name = r.ID
 	}
-	return row{ID: r.ID, Name: name, Dose: strconv.FormatFloat(r.DoseG, 'f', -1, 64) + " g", Water: strconv.Itoa(water(r)) + " ml", Grind: grind, GrindSize: size}
+	return row{ID: r.ID, Name: name, Dose: strconv.FormatFloat(r.DoseG, 'f', -1, 64) + " g", Water: strconv.Itoa(water(r)+r.Bypass.VolumeML) + " ml", Grind: grind, GrindSize: size, OnlyDial: r.NoBrew() != ""}
 }
 
 // listed is a recipe in the one list on the first page, with the dials it is on.

@@ -299,13 +299,14 @@ const recipe = $('#recipe');
 let clean = !recipe || !('unsaved' in recipe.dataset);
 
 function count() {
-  const water = all('[name$=".volume"]', recipe).reduce((sum, el) => sum + (parseInt(el.value, 10) || 0), 0);
+  const water = all('.pour:not(.bypass) [name$=".volume"]', recipe).reduce((sum, el) => sum + (parseInt(el.value, 10) || 0), 0);
+  const bypass = parseInt($('[name="bypass.volume"]', recipe).value, 10) || 0;
   const dose = parseFloat($('[name=dose]', recipe).value.replace(',', '.'));
-  $('#total').textContent = water + ' ml' + (dose > 0 && water > 0 ? ' · ratio 1:' + (water / dose).toFixed(1).replace('.0', '') : '');
+  $('#total').textContent = water + (bypass > 0 ? ' + ' + bypass : '') + ' ml' + (dose > 0 && water > 0 ? ' · ratio 1:' + (water / dose).toFixed(1).replace('.0', '') : '');
 }
 
 function number() {
-  const pours = all('.pour', recipe);
+  const pours = all('.pour:not(.bypass)', recipe);
   pours.forEach((pour, i) => {
     $('legend', pour).textContent = 'Pour ' + (i + 1);
     $('.remove', pour).value = 'remove:' + i;
@@ -329,6 +330,20 @@ function offer() {
   $('#save').hidden = clean;
 }
 
+// bypass opens or closes the row for bypass water.
+function bypass(on) {
+  const row = $('#bypass');
+  if (!on) {
+    all('input', row).forEach(el => { el.value = ''; el.removeAttribute('aria-invalid'); el.removeAttribute('aria-describedby'); });
+    all('.error', row).forEach(el => el.remove());
+  }
+  row.hidden = !on;
+  $('#add-bypass').hidden = on;
+  $('[name=bypass]', row).value = on ? 'open' : '';
+  $(on ? '[name="bypass.volume"]' : '#add-bypass').focus();
+  count();
+}
+
 function touched() {
   clean = false;
   offer();
@@ -341,8 +356,10 @@ if (recipe) {
     const button = e.target.closest('[name=do]');
     if (!button) return;
     e.preventDefault();
-    if (button.value === 'add') {
-      const pours = all('.pour', recipe), was = pours[pours.length - 1];
+    if (button.value.endsWith('bypass')) {
+      bypass(button.value === 'bypass');
+    } else if (button.value === 'add') {
+      const pours = all('.pour:not(.bypass)', recipe), was = pours[pours.length - 1];
       const pour = was.cloneNode(true);
       all('select', was).forEach((el, i) => { all('select', pour)[i].value = el.value; });
       all('.error, .warning, [name$=".from"]', pour).forEach(el => el.remove());

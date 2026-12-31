@@ -41,7 +41,8 @@ type editor struct {
 }
 
 var (
-	recipeFields = []string{"name", "notes", "dose", "grind", "rpm", "cup"}
+	// "bypass" is set while its row is open, also with nothing in it.
+	recipeFields = []string{"name", "notes", "dose", "grind", "rpm", "cup", "bypass", "bypass.volume", "bypass.temp"}
 	// "from" is the number a pour had when it was imported.
 	pourFields = []string{"volume", "temp", "pattern", "agitate", "pause", "flow", "from"}
 	pourField  = regexp.MustCompile(`^pours\[([0-9]{1,6})\]\.[a-z]+$`)
@@ -67,9 +68,7 @@ func editorOf(r recipe.Recipe) *editor {
 		set(pourName(i, "temp"), p.TempC, 0)
 		set(pourName(i, "pause"), p.PauseS, -1)
 		e.values[pourName(i, "pattern")] = p.Pattern
-		if p.Agitate {
-			e.values[pourName(i, "agitate")] = "yes"
-		}
+		e.values[pourName(i, "agitate")] = shake(p)
 		if p.FlowRate != 0 {
 			flow := strconv.FormatFloat(p.FlowRate, 'f', -1, 64)
 			if !strings.Contains(flow, ".") {
@@ -79,7 +78,24 @@ func editorOf(r recipe.Recipe) *editor {
 		}
 	}
 	e.pours = max(e.pours, 1)
+	set("bypass.volume", r.Bypass.VolumeML, 0)
+	set("bypass.temp", r.Bypass.TempC, 0)
 	return e
+}
+
+// When a pour is agitated, as the editor's form says it.
+const before, after, both = "before", "after", "both"
+
+func shake(p recipe.Pour) string {
+	switch {
+	case p.Agitate && p.AgitateBefore:
+		return both
+	case p.AgitateBefore:
+		return before
+	case p.Agitate:
+		return after
+	}
+	return ""
 }
 
 // typed reads the editor's form. Script can leave gaps in the pours' numbers.
@@ -102,6 +118,9 @@ func typed(id string, form url.Values) *editor {
 	for i, n := range numbers[:min(len(numbers), maxPours)] {
 		for _, f := range pourFields {
 			e.values[pourName(i, f)] = form.Get(pourName(n, f))
+		}
+		if at := pourName(i, "agitate"); e.values[at] == "yes" { // a page from before there was a choice
+			e.values[at] = after
 		}
 		e.pours++
 	}
@@ -137,14 +156,20 @@ func (e *editor) recipe() (recipe.Recipe, []recipe.FieldError) {
 		if text(pourName(i, "pause")) != "" {
 			pause = whole(pourName(i, "pause"), "Pause", -1)
 		}
+		when := text(pourName(i, "agitate"))
 		r.Pours = append(r.Pours, recipe.Pour{
 			VolumeML: whole(pourName(i, "volume"), "Water", 0),
 			TempC:    whole(pourName(i, "temp"), "Temperature", 0),
 			Pattern:  text(pourName(i, "pattern")),
-			Agitate:  text(pourName(i, "agitate")) != "",
 			PauseS:   pause,
 			FlowRate: float(pourName(i, "flow")),
+
+			Agitate:       when == after || when == both,
+			AgitateBefore: when == before || when == both,
 		})
+	}
+	if text("bypass.volume")+text("bypass.temp") != "" {
+		r.Bypass = recipe.Bypass{VolumeML: whole("bypass.volume", "Bypass water", -1), TempC: whole("bypass.temp", "Temperature", -1)}
 	}
 	problems := r.Validate()
 	for i, p := range problems {
@@ -273,14 +298,29 @@ func (e *editor) Pours() []pourView {
 			Pause:  e.Number(at("pause"), "Pause, s"),
 			Pattern: e.choose(at("pattern"), "Pattern",
 				choice{Value: recipe.Spiral, Text: "Spiral"}, choice{Value: recipe.Ring, Text: "Ring"}, choice{Value: recipe.Center, Text: "Center"}),
-			Flow:    e.choose(at("flow"), "Flow, ml/s", flows...),
-			Agitate: e.field(at("agitate"), "Agitate"),
-			Errors:  e.Errors(names...),
-			From:    e.values[at("from")],
-			Notes:   e.about(e.values[at("from")]),
+			Flow: e.choose(at("flow"), "Flow, ml/s", flows...),
+			Agitate: e.choose(at("agitate"), "Agitate",
+				choice{Value: "", Text: "No"}, choice{Value: before, Text: "Before"}, choice{Value: after, Text: "After"}, choice{Value: both, Text: "Both"}),
+			Errors: e.Errors(names...),
+			From:   e.values[at("from")],
+			Notes:  e.about(e.values[at("from")]),
 		})
 	}
 	return out
+}
+
+// Bypass reports whether the row for bypass water is open.
+func (e *editor) Bypass() bool {
+	return e.values["bypass"]+e.values["bypass.volume"]+e.values["bypass.temp"] != ""
+}
+
+// NoBrew says why the recipe, as it is saved, cannot be brewed yet.
+func (e *editor) NoBrew() string {
+	r, problems := e.recipe()
+	if len(problems) > 0 {
+		return ""
+	}
+	return r.NoBrew()
 }
 
 // about returns what the import had to say about the pour that had this number
@@ -303,10 +343,14 @@ func (e *editor) Total() string {
 	for _, p := range r.Pours {
 		ml += max(p.VolumeML, 0)
 	}
-	if !(r.DoseG > 0) || ml == 0 {
-		return fmt.Sprintf("%d ml", ml)
+	water := fmt.Sprintf("%d ml", ml)
+	if r.Bypass.VolumeML > 0 {
+		water = fmt.Sprintf("%d + %d ml", ml, r.Bypass.VolumeML)
 	}
-	return fmt.Sprintf("%d ml · ratio 1:%s", ml, strings.TrimSuffix(fmt.Sprintf("%.1f", float64(ml)/r.DoseG), ".0"))
+	if !(r.DoseG > 0) || ml == 0 {
+		return water
+	}
+	return fmt.Sprintf("%s · ratio 1:%s", water, strings.TrimSuffix(fmt.Sprintf("%.1f", float64(ml)/r.DoseG), ".0"))
 }
 
 func (s *server) showEditor(w http.ResponseWriter, r *http.Request, draft *editor) {
@@ -439,6 +483,16 @@ func (s *server) save(w http.ResponseWriter, r *http.Request) {
 		return
 	case "remove":
 		e.removePour(at)
+		s.open(w, r, e)
+		return
+	case "bypass":
+		e.values["bypass"] = "open"
+		s.open(w, r, e)
+		return
+	case "nobypass":
+		for _, f := range []string{"bypass", "bypass.volume", "bypass.temp"} {
+			delete(e.values, f)
+		}
 		s.open(w, r, e)
 		return
 	}

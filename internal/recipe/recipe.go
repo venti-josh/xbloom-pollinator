@@ -31,9 +31,17 @@ type Pour struct {
 	VolumeML int     `yaml:"volume"`
 	TempC    int     `yaml:"temp"`
 	Pattern  string  `yaml:"pattern"` // Spiral, Ring or Center
-	Agitate  bool    `yaml:"agitate"` // spiral only
+	Agitate  bool    `yaml:"agitate"` // shake after the pour; spiral only
 	PauseS   int     `yaml:"pause"`   // seconds to wait after the pour
 	FlowRate float64 `yaml:"flow"`    // ml per second
+	// AgitateBefore is to shake before the pour; spiral only.
+	AgitateBefore bool `yaml:"agitate_before,omitempty" json:",omitempty"`
+}
+
+// Bypass is water that is added past the coffee, after the pours.
+type Bypass struct {
+	VolumeML int `yaml:"volume"`
+	TempC    int `yaml:"temp"`
 }
 
 // Recipe is one coffee recipe.
@@ -51,4 +59,19 @@ type Recipe struct {
 	RPM   int    `yaml:"rpm"`
 	Cup   string `yaml:"cup,omitempty" json:",omitempty"` // "" (Omni) or OtherCup
 	Pours []Pour `yaml:"pours"`
+	// Bypass is zero if there is none. The ratio does not count it.
+	Bypass Bypass `yaml:"bypass,omitempty" json:",omitzero"`
+}
+
+// NoBrew says why the machine may not be asked to brew r yet, although r is
+// valid and can go on a dial, or "" if it may. How such a recipe is loaded has
+// not been tried on a machine (docs/protocol.md, "Bypass water").
+func (r Recipe) NoBrew() string {
+	switch {
+	case r.Bypass != Bypass{}:
+		return "Brewing with bypass water has not been tried from here yet, so this recipe can only go on a dial."
+	case len(r.Pours) == 1:
+		return "Brewing with a single pour has not been tried from here yet, so this recipe can only go on a dial."
+	}
+	return ""
 }

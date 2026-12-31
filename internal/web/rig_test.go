@@ -316,7 +316,7 @@ func (r *rig) wantBrews(want int) {
 func recipeForm(name string) url.Values {
 	return url.Values{
 		"name": {name}, "notes": {""}, "dose": {"15"}, "grind": {"60"}, "rpm": {"120"},
-		"pours[0].volume": {"50"}, "pours[0].temp": {"92"}, "pours[0].pattern": {"spiral"}, "pours[0].agitate": {"yes"}, "pours[0].pause": {"45"}, "pours[0].flow": {"3.0"},
+		"pours[0].volume": {"50"}, "pours[0].temp": {"92"}, "pours[0].pattern": {"spiral"}, "pours[0].agitate": {"after"}, "pours[0].pause": {"45"}, "pours[0].flow": {"3.0"},
 		"pours[1].volume": {"190"}, "pours[1].temp": {"90"}, "pours[1].pattern": {"spiral"}, "pours[1].pause": {"5"}, "pours[1].flow": {"3.0"},
 	}
 }

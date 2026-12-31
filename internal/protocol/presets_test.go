@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"bytes"
 	"encoding/hex"
 	"slices"
 	"strings"
@@ -66,41 +65,71 @@ func TestSavePresetsRefusesInvalid(t *testing.T) {
 	}
 }
 
-// A slot with another cup than the Omni dripper, as the owner's xBloom app wrote
-// it. Its second pour has a flow of 0, which our limits refuse, so only the head
-// of the frame, up to the flags, is compared.
-func TestPresetFlagsSayTheCup(t *testing.T) {
-	captured, err := hex.DecodeString("580102f62c21000000" + "0102151037550200fb0078230555000000000000fe32" + "97f4")
+// The write of a slot as the owner's xBloom app sent it and the machine took it:
+// another cup than the Omni dripper, ground coffee, a single pour and bypass
+// water, which the ratio of 5.0 does not count.
+func TestPresetWithBypassGolden(t *testing.T) {
+	const captured = "580102f62c21000000" + "0102151037550200fb0078230555000000000000fe32" + "97f4"
+	r := recipe.Recipe{
+		Name: "Captured", DoseG: 11, RPM: 120, Cup: recipe.OtherCup,
+		Pours:  []recipe.Pour{{VolumeML: 55, TempC: 85, Pattern: recipe.Spiral, PauseS: 5, FlowRate: 3.5}},
+		Bypass: recipe.Bypass{VolumeML: 5, TempC: 85},
+	}
+	frames, err := SavePresets(example(), example(), r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Decode(captured); err != nil {
-		t.Fatal(err)
+	if got := hex.EncodeToString(frames[2]); got != captured {
+		t.Errorf("C = %s\nwant %s", got, captured)
 	}
-	other := example()
-	other.DoseG, other.Grind, other.Cup = 12, 0, recipe.OtherCup
-	other.Pours = []recipe.Pour{
-		{VolumeML: 55, TempC: 85, Pattern: recipe.Spiral, FlowRate: 3.5},
-		{VolumeML: 5, TempC: 85, Pattern: recipe.Spiral, FlowRate: 3.5},
-	}
-	named := example()
-	named.Cup = recipe.Omni
+}
+
+func TestPresetFlagsSayTheCup(t *testing.T) {
+	other, named := example(), example()
+	other.Cup, named.Cup = recipe.OtherCup, recipe.Omni
 	frames, err := SavePresets(example(), named, other)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const head = 12 // header and length, 01, slot and flags
-	if got := frames[2]; !bytes.Equal(got[:head], captured[:head]) {
-		t.Errorf("head = % x, want % x", got[:head], captured[:head])
-	}
+	const at = 11 // after the header, 01 and the slot
 	for i, flags := range []byte{0x12, 0x12, 0x15} {
-		if got := frames[i][head-1]; got != flags {
+		if got := frames[i][at]; got != flags {
 			t.Errorf("frame %d: flags %#02x, want %#02x", i, got, flags)
 		}
 	}
 	// The scale is the other half of the byte.
-	if got := presetFrame(2, false, other)[head-1]; got != 0x05 {
+	if got := presetFrame(2, false, other)[at]; got != 0x05 {
 		t.Errorf("flags without the scale = %#02x, want 0x05", got)
+	}
+}
+
+// The app wrote 1 for a pour whose recipe says to shake before it, and 0 to 3 in
+// all.
+func TestWhenToShake(t *testing.T) {
+	for want, p := range map[string]recipe.Pour{
+		"0200": {},
+		"0201": {AgitateBefore: true},
+		"0202": {Agitate: true},
+		"0203": {Agitate: true, AgitateBefore: true},
+	} {
+		p.VolumeML, p.TempC, p.Pattern, p.FlowRate = 45, 91, recipe.Spiral, 3
+		r := example()
+		r.Pours[0] = p
+		if got := hex.EncodeToString(recipeFrame(t, r).Payload[4:6]); got != want {
+			t.Errorf("%+v = %s, want %s", p, got, want)
+		}
+	}
+}
+
+// Nobody has tried these on a machine, so no frame to load one is ever made.
+func TestLoadRefusesWhatHasNotBeenTried(t *testing.T) {
+	bypass, single := example(), example()
+	bypass.Bypass = recipe.Bypass{VolumeML: 5, TempC: 85}
+	single.Pours = single.Pours[:1]
+	for _, r := range []recipe.Recipe{bypass, single} {
+		if steps, err := LoadSteps(r); err == nil || steps != nil || err.Error() != r.NoBrew() {
+			t.Errorf("LoadSteps = %v, %v", steps, err)
+		}
 	}
 }
 

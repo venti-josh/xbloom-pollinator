@@ -490,7 +490,7 @@ func TestImport(t *testing.T) {
 	site(t, func(r *rig) {
 		page := r.follow("/import", url.Values{"link": {shareLink}})
 		about := "say whether to agitate before pour 1"
-		lasting := "xBloom's version adds 9 ml of bypass water at 72 °C, not included here.\nxBloom's version uses boiling water for pour 1, which can't be set here."
+		lasting := "xBloom's version adds 150 ml of bypass water at 72 °C, not included here.\nxBloom's version uses boiling water for pour 1, which can't be set here."
 		r.wantWords(page, "Not saved yet. Check these first", "The notes say what differs from xBloom’s version.", "Dose must be a whole number", "Temperature must be from")
 		if !strings.Contains(page, `value="25"`) || !strings.Contains(page, `action="/recipes"`) {
 			r.Error("the editor is not filled in")
@@ -507,7 +507,7 @@ func TestImport(t *testing.T) {
 		if got := notes(page); got != lasting {
 			r.Errorf("notes = %q", got)
 		}
-		if strings.Count(page, "bypass") != 1 || strings.Count(page, "boiling") != 1 {
+		if strings.Count(page, "bypass water at") != 1 || strings.Count(page, "boiling") != 1 {
 			r.Error("what is in the notes is said elsewhere too")
 		}
 		if r.count() != 4 {
@@ -531,7 +531,7 @@ func TestImport(t *testing.T) {
 		page = r.follow("/recipes", form)
 		r.wantWords(page, "Nothing was saved", "The warnings from the import are gone. Import the recipe again to see them.", "Bring one in from xBloom")
 	}, shared(t, func(vo map[string]any) {
-		vo["dose"], vo["isEnableBypassWater"] = 25.0, 1.0
+		vo["dose"], vo["isEnableBypassWater"], vo["bypassVolume"] = 25.0, 1.0, 150.0
 		vo["pourList"].([]any)[0].(map[string]any)["temperature"] = 98.0
 		delete(vo["pourList"].([]any)[0].(map[string]any), "isEnableVibrationBefore")
 	}))

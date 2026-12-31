@@ -420,6 +420,22 @@ func TestPresetsOfAnotherCup(t *testing.T) {
 	}
 }
 
+func TestPresetsWithBypassAndASinglePour(t *testing.T) {
+	r := newRig(t)
+	r.connect()
+	c := example()
+	c.Pours, c.Bypass = c.Pours[:1], recipe.Bypass{VolumeML: 5, TempC: 85}
+	frames, err := protocol.SavePresets(example(), example(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.write(protocol.SetMode(false), frames[0], frames[1], frames[2])
+	r.wantStates("01 43 25 01")
+	if !bytes.Equal(r.m.Presets()[2], frames[2]) {
+		t.Error("it was not stored as written")
+	}
+}
+
 func TestIncompletePresetSetStaysStuckUntilAllThreeAreWritten(t *testing.T) {
 	r := newRig(t)
 	r.connect()
