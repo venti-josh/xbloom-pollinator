@@ -3,6 +3,7 @@ package fakemachine_test
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -433,6 +434,37 @@ func TestPresetsWithBypassAndASinglePour(t *testing.T) {
 	r.wantStates("01 43 25 01")
 	if !bytes.Equal(r.m.Presets()[2], frames[2]) {
 		t.Error("it was not stored as written")
+	}
+}
+
+// The program never sends these. If it did, a test would hear of it here.
+func TestLoadsNobodyHasTried(t *testing.T) {
+	const pour, bypass = "325c0202d300781e", "0555000000000000"
+	grind := func(size, pours string) protocol.Frame {
+		payload, err := hex.DecodeString("01" + size + pours + "3ca0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return protocol.Frame{Type: 1, Cmd: 0x1F41, Payload: payload}
+	}
+	for name, c := range map[string]struct {
+		frame   protocol.Frame
+		refused bool
+	}{
+		"two pours":   {grind("10", pour+pour), false},
+		"single pour": {grind("08", pour), true},
+		"bypass":      {grind("18", pour+pour+bypass), true},
+		"plain dose":  {protocol.Frame{Type: 1, Cmd: 0x1FA6, Payload: []byte{1, 0, 0, 0, 0, 0, 0, 0, 0, 15, 0, 0, 0}}, false},
+		"bypass dose": {protocol.Frame{Type: 1, Cmd: 0x1FA6, Payload: []byte{1, 0, 0, 0xA0, 0x40, 0, 0, 0, 0, 15, 0, 0, 0}}, true},
+	} {
+		var said []string
+		clock := fakemachine.NewClock(start, nil)
+		r := &rig{t, clock, fakemachine.New(clock, func(format string, a ...any) { said = append(said, fmt.Sprintf(format, a...)) })}
+		r.connect()
+		_ = r.m.Write(context.Background(), protocol.Encode(c.frame))
+		if (len(said) > 0) != c.refused {
+			t.Errorf("%s: said %q", name, said)
+		}
 	}
 }
 

@@ -14,8 +14,8 @@
 <form method="post" action="/dial" data-wait="Writing…" data-limit="60" data-show="free"{{if not $.Status.Free}} hidden{{end}}>{{range $row.Update}}<input type="hidden" name="{{.}}" value="{{$row.ID}}">{{end}}<button class="inline">Update</button></form>{{end}}</div>{{end}}</div>
 {{if .Dose}}{{template "numbers" .}}{{end}}
 {{if .Gone}}{{template "getback" .ID}}
-{{else if .OnlyDial}}<span class="only">Dial only</span>
-{{else if not .Trouble}}<a class="button brew" href="/recipes/{{.ID}}/brew" aria-label="Brew {{.Name}}" data-show="free"{{if not $.Status.Free}} hidden{{end}}>Brew</a>{{end}}</li>
+{{else if .Trouble}}{{else if .OnlyDial}}<span class="only">Dial only</span>
+{{else}}<a class="button brew" href="/recipes/{{.ID}}/brew" aria-label="Brew {{.Name}}" data-show="free"{{if not $.Status.Free}} hidden{{end}}>Brew</a>{{end}}</li>
 {{end}}</ul>
 {{end}}</section>
 {{with .Deleted}}<details class="deleted"><summary>Deleted recipes ({{len .}})</summary>

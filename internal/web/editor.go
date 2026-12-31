@@ -343,14 +343,14 @@ func (e *editor) Total() string {
 	for _, p := range r.Pours {
 		ml += max(p.VolumeML, 0)
 	}
-	water := fmt.Sprintf("%d ml", ml)
-	if r.Bypass.VolumeML > 0 {
-		water = fmt.Sprintf("%d + %d ml", ml, r.Bypass.VolumeML)
+	total := fmt.Sprintf("%d ml", ml)
+	if r.DoseG > 0 && ml > 0 {
+		total += " · ratio 1:" + strings.TrimSuffix(fmt.Sprintf("%.1f", float64(ml)/r.DoseG), ".0")
 	}
-	if !(r.DoseG > 0) || ml == 0 {
-		return water
+	if r.Bypass.VolumeML > 0 { // which the ratio does not count
+		total += fmt.Sprintf(" · + %d ml bypass", r.Bypass.VolumeML)
 	}
-	return fmt.Sprintf("%s · ratio 1:%s", water, strings.TrimSuffix(fmt.Sprintf("%.1f", float64(ml)/r.DoseG), ".0"))
+	return total
 }
 
 func (s *server) showEditor(w http.ResponseWriter, r *http.Request, draft *editor) {

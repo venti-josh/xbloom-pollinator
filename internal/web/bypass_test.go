@@ -1,6 +1,8 @@
 package web
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -38,13 +40,13 @@ func TestBypassInTheEditor(t *testing.T) {
 		if got := r.recipe("one").Bypass; got != (recipe.Bypass{VolumeML: 5, TempC: 85}) {
 			r.Fatalf("bypass = %+v", got)
 		}
-		r.wantWords(r.get("/recipes/one"), "240 + 5 ml · ratio 1:16")
+		r.wantWords(r.get("/recipes/one"), "240 ml · ratio 1:16 · + 5 ml bypass")
 
 		form = r.opened("one")
 		form.Set("bypass.volume", "5")
 		form.Set("bypass.temp", "85")
 		form.Set("do", "nobypass")
-		if page := r.follow("/recipes/one", form); !strings.Contains(page, bypassHidden) || strings.Contains(page, "+ 5 ml") {
+		if page := r.follow("/recipes/one", form); !strings.Contains(page, bypassHidden) || strings.Contains(page, "+ 5 ml") || strings.Contains(page, "+ 5\u00a0ml") {
 			r.Error("the row did not close")
 		}
 		// A row left open with nothing in it is no bypass water.
@@ -73,6 +75,9 @@ func TestWhenToShakeInTheEditor(t *testing.T) {
 			r.post("/recipes/one", form)
 			if p := r.recipe("one").Pours[0]; p.AgitateBefore != want[0] || p.Agitate != want[1] {
 				r.Errorf("%q: before %v, after %v", value, p.AgitateBefore, p.Agitate)
+			}
+			if body := r.get("/api/recipes/one"); strings.Contains(body, `"agitate_before":true`) != want[0] {
+				r.Errorf("%q: api: %s", value, body)
 			}
 			if value == "yes" {
 				value = "after"
@@ -108,6 +113,9 @@ func TestOnlyForADial(t *testing.T) {
 			}
 		}
 		r.wantWords(r.get("/"), "Dial only")
+		if body := r.get("/api/recipes/one"); !strings.Contains(body, `"bypass":{"volume":5,"temp":85}`) || strings.Contains(r.get("/api/recipes/three"), `"bypass"`) {
+			r.Errorf("api: %s", body)
+		}
 		r.putOnDial("one", "two", "three")
 		r.wantBrews(0)
 		if !strings.Contains(r.get("/recipes/three"), `href="/recipes/three/brew"`) {
@@ -130,9 +138,30 @@ func TestBypassAndShakeInVersions(t *testing.T) {
 	if shown, also := numbers(now, &was); shown[1].Text != "245 ml" || !shown[1].Changed || also != "pours and bypass water" {
 		t.Errorf("numbers = %+v, also %q", shown, also)
 	}
+	smaller := now // one hides behind the other in the total
+	smaller.Pours = append([]recipe.Pour(nil), now.Pours...)
+	smaller.Pours[1].VolumeML -= 15
+	smaller.Bypass.VolumeML += 25
+	if _, also := numbers(smaller, &now); also != "pours and bypass water" {
+		t.Errorf("also = %q", also)
+	}
 	hotter := now
 	hotter.Bypass.TempC = 90
 	if _, also := numbers(hotter, &now); also != "bypass water" {
 		t.Errorf("also = %q", also)
 	}
+}
+
+// A dial would not take it either.
+func TestBrokenIsNotOnlyForADial(t *testing.T) {
+	site(t, func(r *rig) {
+		c := r.recipe("one")
+		c.Bypass = recipe.Bypass{VolumeML: 200, TempC: 85}
+		must(r.T, os.WriteFile(filepath.Join(r.dir, "one.yaml"), c.YAML(), 0o600))
+		page := r.get("/")
+		r.wantWords(page, "Needs fixing")
+		if strings.Contains(page, "Dial only") {
+			r.Error("a recipe that needs fixing is offered for a dial")
+		}
+	})
 }

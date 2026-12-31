@@ -69,9 +69,9 @@ type Recipe struct {
 func (r Recipe) NoBrew() string {
 	switch {
 	case r.Bypass != Bypass{}:
-		return "Brewing with bypass water has not been tried from here yet, so this recipe can only go on a dial."
+		return "A recipe with bypass water can't be brewed from here yet. Put it on a dial to brew it."
 	case len(r.Pours) == 1:
-		return "Brewing with a single pour has not been tried from here yet, so this recipe can only go on a dial."
+		return "A recipe with a single pour can't be brewed from here yet. Put it on a dial to brew it."
 	}
 	return ""
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 
@@ -127,7 +128,7 @@ type recipeJSON struct {
 	RPM    int         `json:"rpm,omitempty" jsonschema:"required: rotation speed, 60 to 120 in steps of 10; 0 only if every pour is center"`
 	Cup    string      `json:"cup,omitempty" jsonschema:"omni (the Omni dripper) or other; the machine's dials keep it. Left out, a saved recipe keeps its cup and a new one is omni"`
 	Pours  []pourJSON  `json:"pours,omitempty" jsonschema:"required: the pours in order, at least 1"`
-	Bypass *bypassJSON `json:"bypass,omitempty" jsonschema:"water added past the coffee, after the pours; the ratio doesn't count it. Left out, there is none"`
+	Bypass *bypassJSON `json:"bypass,omitempty" jsonschema:"water added past the coffee, after the pours; the ratio doesn't count it. Left out, a new recipe has none; to remove it from a saved one, give volume 0 and temp 0"`
 }
 
 func toJSON(r recipe.Recipe) *recipeJSON {
@@ -249,17 +250,23 @@ func (s *server) saveRecipe(_ context.Context, who caller, in saveIn) (entryJSON
 	}
 	r.ID = in.ID
 	// Unlike the rest, a cup left out is not a cup removed: an agent that did not
-	// think of it would have the dials take the recipe for an Omni one.
-	if in.ID != "" && in.Recipe.Cup == "" {
+	// think of it would have the dials take the recipe for an Omni one. Nor is
+	// bypass water: without it the recipe could be brewed.
+	if in.ID != "" && (in.Recipe.Cup == "" || in.Recipe.Bypass == nil) {
 		old, err := s.lib.Get(in.ID)
 		switch {
 		case errors.Is(err, library.ErrNotFound): // SaveIf says that it was deleted
 		case err != nil:
 			return entryJSON{}, err
-		case old.ParseError != "":
+		case old.ParseError != "" && in.Recipe.Cup == "":
 			return entryJSON{}, refusal{text: "Nothing was saved: the saved file can't be read, so its cup isn't known.", hint: `Give "cup", omni or other: ask the person if you don't know which.`}
 		}
-		r.Cup = old.Recipe.Cup
+		if in.Recipe.Cup == "" {
+			r.Cup = old.Recipe.Cup
+		}
+		if b := old.Recipe.Bypass; in.Recipe.Bypass == nil && b != (recipe.Bypass{}) {
+			return entryJSON{}, refusal{text: fmt.Sprintf("Nothing was saved: the saved recipe has %d ml of bypass water at %d °C, and yours doesn't say what becomes of it.", b.VolumeML, b.TempC), hint: `Give "bypass" with these values to keep it, or with volume 0 and temp 0 to remove it.`}
+		}
 	}
 	e, err := s.lib.SaveIf(r, in.Revision, who.name)
 	if refused := (*recipe.InvalidError)(nil); errors.As(err, &refused) {

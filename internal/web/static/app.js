@@ -302,7 +302,7 @@ function count() {
   const water = all('.pour:not(.bypass) [name$=".volume"]', recipe).reduce((sum, el) => sum + (parseInt(el.value, 10) || 0), 0);
   const bypass = parseInt($('[name="bypass.volume"]', recipe).value, 10) || 0;
   const dose = parseFloat($('[name=dose]', recipe).value.replace(',', '.'));
-  $('#total').textContent = water + (bypass > 0 ? ' + ' + bypass : '') + ' ml' + (dose > 0 && water > 0 ? ' · ratio 1:' + (water / dose).toFixed(1).replace('.0', '') : '');
+  $('#total').textContent = water + ' ml' + (dose > 0 && water > 0 ? ' · ratio 1:' + (water / dose).toFixed(1).replace('.0', '') : '') + (bypass > 0 ? ' · + ' + bypass + ' ml bypass' : '');
 }
 
 function number() {

@@ -235,11 +235,13 @@ func numbers(r recipe.Recipe, before *recipe.Recipe) (list []number, also string
 	if r.Cup != before.Cup {
 		others = append(others, "cup")
 	}
-	// A change of the total says already that a pour changed.
+	// A change of the total says already that a pour changed, unless it can come
+	// from bypass water.
+	said := now.Water != then.Water && r.Bypass == before.Bypass
 	pours := func(r recipe.Recipe) []recipe.Pour {
 		list := slices.Clone(r.Pours)
 		for i := range list {
-			if now.Water != then.Water {
+			if said {
 				list[i].VolumeML = 0
 			}
 		}

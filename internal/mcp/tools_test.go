@@ -256,8 +256,20 @@ func TestBypassAndASinglePour(t *testing.T) {
 		if s := list.Recipes[at]; s.CanBeBrewed || s.OnlyDial == "" || s.Water != 55 || s.Bypass != 5 {
 			t.Errorf("summary = %+v", s)
 		}
+		plain := args{"name": "Cup", "dose": 11, "grind": 0, "rpm": 120, "cup": "other", "pours": []any{pour, pour}}
+		update := args{"id": saved.ID, "revision": saved.Revision, "recipe": plain}
+		a.call("save_recipe", update).fails("Nothing was saved: the saved recipe has 5 ml of bypass water at 85 °C, and yours doesn't say what becomes of it.")
+		plain["bypass"] = args{"volume": 0, "temp": 0}
+		var without entryJSON
+		a.call("save_recipe", update).ok(&without)
+		if without.Recipe.Bypass != nil {
+			t.Errorf("bypass = %+v, want it removed", without.Recipe.Bypass)
+		}
+		plain["bypass"] = args{"volume": 5, "temp": 85}
+		update["revision"] = without.Revision
+		a.call("save_recipe", update).ok(&saved)
 		a.status() // it has to be asked for before a brew
-		a.call("start_brew", args{"recipe_id": saved.ID, "revision": saved.Revision, "person_confirmed_cup_and_water": true}).fails("Brewing with bypass water has not been tried from here yet, so this recipe can only go on a dial.")
+		a.call("start_brew", args{"recipe_id": saved.ID, "revision": saved.Revision, "person_confirmed_cup_and_water": true}).fails("A recipe with bypass water can't be brewed from here yet. Put it on a dial to brew it.")
 		r.wantBrews(0)
 		a.call("save_recipe", args{"recipe": args{"name": "Cup", "dose": 11, "grind": 0, "rpm": 120,
 			"pours": []any{pour}, "bypass": args{"volume": 5}}}).fails("Nothing was saved: the recipe has to be corrected first.")
