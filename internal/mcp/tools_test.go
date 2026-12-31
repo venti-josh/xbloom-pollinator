@@ -26,6 +26,7 @@ func TestToolList(t *testing.T) {
 		type hints struct{ reads, destroys, again, open bool }
 		want := map[string]hints{
 			"machine_status": {reads: true}, "list_recipes": {reads: true}, "get_recipe": {reads: true}, "get_dial": {reads: true},
+			"list_brews": {reads: true}, "get_brew": {reads: true}, "rate_brew": {destroys: true},
 			"import_share_link": {reads: true, open: true},
 			"save_recipe":       {destroys: true}, "set_dial_presets": {destroys: true}, "start_brew": {destroys: true},
 			"delete_recipe": {destroys: true, again: true}, "cancel_brew": {destroys: true, again: true},

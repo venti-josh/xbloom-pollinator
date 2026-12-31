@@ -85,7 +85,7 @@ func Run(ctx context.Context, c Config, transport link.Transport) error {
 	defer stop()
 	mux := http.NewServeMux()
 	mux.Handle("/", web.New(svc, lib, owner, brews, web.Hosts(c.Host), web.Until(stopping)))
-	mux.Handle("/mcp", mcp.Handler(svc, lib, owner, mcp.Until(stopping)))
+	mux.Handle("/mcp", mcp.Handler(svc, lib, owner, brews, mcp.Until(stopping)))
 	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
